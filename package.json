@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "cf build",
-    "cf-typegen": "cf workers types"
+    "cf-typegen": "cf workers types",
+    "media:schedule": "bun scripts/media/generate-report-video.ts",
+    "media:once": "bun scripts/media/generate-report-video.ts --once"
   },
   "dependencies": {
     "@ai-sdk/openai": "^1.1.13",

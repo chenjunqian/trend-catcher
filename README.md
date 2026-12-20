@@ -17,7 +17,7 @@ Trend Catcher is an AI-powered trend aggregator for indie developers. Every day,
 | **Weekly Synthesis** | Every Sunday, a bird's-eye view of the week's trends — cross-referenced across sources |
 | **Email Newsletter** | Reports delivered straight to your inbox (double opt-in, one-click unsubscribe) |
 | **Web Dashboard** | Browse reports at `/reports/:date`, with cursor pagination and i18n (`?lang=en` / `?lang=zh`) |
-| **Report Video** | Optional bilingual video per report, generated locally and served from R2 |
+| **Report Video** | Optional bilingual video (1K 16:9) per report, generated locally at 08:15 and served from R2 |
 | **PWA** | Installable as an app with offline support |
 
 ---
@@ -83,6 +83,26 @@ cf workers secrets update DEEPSEEK_API_KEY --worker trend-catcher --text "$DEEPS
 cf workers secrets update INTERNAL_SECRET --worker trend-catcher --text "$INTERNAL_SECRET"
 npm run deploy
 ```
+
+### Report Videos (local Bun script)
+
+Daily/weekly videos are generated on the local machine (never in Workers/Containers) and embedded into the report pages via R2 + D1 metadata.
+
+```bash
+# One-time: create the R2 media bucket (already created for trend-catcher)
+cf r2 buckets create --name trend-catcher-media
+
+# Run the scheduler in tmux (daily at 08:15 Asia/Shanghai; Sunday also weekly)
+bun scripts/media/generate-report-video.ts
+
+# Or generate once now; without --type/--date it picks the latest available daily report,
+# and without --lang it generates both zh and en
+bun scripts/media/generate-report-video.ts --once
+bun scripts/media/generate-report-video.ts --once --type weekly   # latest weekly report
+bun scripts/media/generate-report-video.ts --once --date 2026-12-20 --lang zh
+```
+
+Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, `MINIMAX_API_KEY` from the environment or `~/.zshrc.local`, invokes local `pi` with `/skill:explainroo` to render a 1280x720 (1K) 16:9 video with MiniMax TTS narration, validates/upload the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
 
 Cron runs automatically at UTC 0:00 AM (8:00 AM Beijing) daily.
 
