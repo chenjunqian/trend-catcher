@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getTodayDateString, getYesterdayDateString, getLastWeekMonday, getDateRangeForWeek } from "./date";
+import { getTodayDateString, getYesterdayDateString, getLastWeekMonday, getDateRangeForWeek, getDateDaysAgo } from "./date";
 
 describe("getTodayDateString", () => {
   it("returns YYYY-MM-DD format", () => {
@@ -105,5 +105,24 @@ describe("getDateRangeForWeek", () => {
     const dates = getDateRangeForWeek("2026-01-26");
     expect(dates[5]).toBe("2026-01-31");
     expect(dates[6]).toBe("2026-02-01");
+  });
+});
+
+describe("getDateDaysAgo", () => {
+  it("returns YYYY-MM-DD format", () => {
+    expect(getDateDaysAgo(14)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("returns today for 0 days", () => {
+    expect(getDateDaysAgo(0)).toBe(getTodayDateString());
+  });
+
+  it("returns a valid calendar date 14 days earlier", () => {
+    const ago = getDateDaysAgo(14);
+    const today = new Date(getTodayDateString() + "T00:00:00");
+    const past = new Date(ago + "T00:00:00");
+    expect(past.toString()).not.toBe("Invalid Date");
+    const diffDays = Math.round((today.getTime() - past.getTime()) / (24 * 60 * 60 * 1000));
+    expect(diffDays).toBe(14);
   });
 });

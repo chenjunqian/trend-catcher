@@ -1,11 +1,23 @@
 {
   "version": 1,
   "skills": {
+    "explainroo": {
+      "source": "vincentsch/explainroo",
+      "sourceType": "github",
+      "skillPath": "skills/explainroo/SKILL.md",
+      "computedHash": "f13cac4f65112ac1255c174a1bc39029b6398a72aa76b18201bd3acfc5d04d22"
+    },
     "kami": {
       "source": "tw93/kami",
       "sourceType": "github",
       "skillPath": "skills/kami/SKILL.md",
       "computedHash": "0c53f07b1d56b2ba11cfd89c1cf6e8d47e7c8a682d2c5588d7b478d1cd014007"
+    },
+    "minimax-media": {
+      "source": "chenjunqian/minimax-media-skill",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "22943531557b07b9285c7ae6d3347ea7aae291cf32a1757c8c64ba7e62f81d68"
     }
   }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { MessageBatch, Queue, SendEmail } from "@cloudflare/workers-types";
+import type { DurableObjectNamespace, MessageBatch, Queue, SendEmail } from "@cloudflare/workers-types";
 import { queueConsumer, type Env } from "./consumer";
 import type { TaskMessage } from "./generator";
 import { mockD1, newStmt } from "../test-utils/d1-mock";

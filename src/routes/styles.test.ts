@@ -44,4 +44,11 @@ describe("kami style tokens", () => {
     expect(LAYOUT_STYLES).toContain(".entry");
     expect(STANDALONE_STYLES).toContain(".panel");
   });
+
+  it("styles the report video block and video badge", () => {
+    expect(LAYOUT_STYLES).toContain(".report-video-player");
+    expect(LAYOUT_STYLES).toContain("aspect-ratio: 16 / 9");
+    expect(KAMI_TOKENS).toContain(".tag--video");
+    expect(KAMI_TOKENS).toContain(".entry-badges");
+  });
 });

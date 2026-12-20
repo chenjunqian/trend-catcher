@@ -168,6 +168,77 @@ describe("Report — weekly", () => {
   });
 });
 
+describe("Report — video", () => {
+  const video = {
+    src: "https://media.example.com/media/daily/2026-06-06/en/video.mp4?v=123",
+    poster: "https://media.example.com/media/daily/2026-06-06/en/poster.jpg?v=123",
+    captions: "https://media.example.com/media/daily/2026-06-06/en/captions.vtt?v=123",
+  };
+
+  it("does not render a video section without media", () => {
+    const html = render({ summary: dailySummary, lang: "en", path: "/reports/2026-06-06" });
+    expect(html).not.toContain("<video");
+    expect(html).not.toContain('class="report-video"');
+  });
+
+  it("renders video, poster, source and subtitles track", () => {
+    const html = render({ summary: dailySummary, lang: "en", path: "/reports/2026-06-06", video });
+    expect(html).toContain('class="report-video"');
+    expect(html).toContain("<video");
+    expect(html).toContain("controls");
+    expect(html).toContain("playsinline");
+    expect(html).toContain("preload=\"metadata\"");
+    expect(html).toContain(`poster="${video.poster}"`);
+    expect(html).toContain(`src="${video.src}"`);
+    expect(html).toContain('type="video/mp4"');
+    expect(html).toContain('kind="subtitles"');
+    expect(html).toContain(`src="${video.captions}"`);
+    expect(html).toContain('srclang="en"');
+    expect(html).toContain('label="English"');
+    expect(html).not.toContain("您的浏览器不支持视频播放");
+  });
+
+  it("renders Chinese labels and srclang for zh pages", () => {
+    const html = render({
+      summary: dailySummary,
+      lang: "zh",
+      path: "/reports/2026-06-06",
+      video: {
+        src: "https://media.example.com/media/daily/2026-06-06/zh/video.mp4",
+        captions: "https://media.example.com/media/daily/2026-06-06/zh/captions.vtt",
+      },
+    });
+    expect(html).toContain('aria-label="报告视频"');
+    expect(html).toContain('srclang="zh"');
+    expect(html).toContain('label="中文"');
+    expect(html).toContain("您的浏览器不支持视频播放。");
+    expect(html).not.toContain('poster="undefined"');
+  });
+
+  it("omits the track element when captions are missing", () => {
+    const html = render({
+      summary: dailySummary,
+      lang: "en",
+      path: "/reports/2026-06-06",
+      video: { src: "https://media.example.com/media/daily/2026-06-06/en/video.mp4" },
+    });
+    expect(html).toContain("<video");
+    expect(html).not.toContain("<track");
+  });
+
+  it("renders video on weekly reports too", () => {
+    const html = render({
+      summary: weeklySummary as any,
+      lang: "en",
+      path: "/reports/weekly/2026-06-01",
+      isWeekly: true,
+      video,
+    });
+    expect(html).toContain('class="report-video"');
+    expect(html).toContain(video.src);
+  });
+});
+
 describe("Report — malformed site_summaries", () => {
   it("handles invalid JSON gracefully", () => {
     const badSummary = {

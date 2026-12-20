@@ -117,6 +117,8 @@ strong { font-weight: 500; }
   white-space: nowrap;
 }
 .tag--weekly { background: var(--tag-bg); color: var(--brand); }
+.tag--video { background: var(--brand); color: var(--ivory); }
+.entry-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .eyebrow {
   font-family: var(--latin-ui);
   font-size: 12px;
@@ -239,6 +241,15 @@ main { max-width: 1120px; margin: 0 auto; padding: 48px 32px 72px; }
 .report-head { padding-bottom: 20px; border-bottom: 1px solid var(--border-soft); margin-bottom: 36px; }
 .report-head .eyebrow { color: var(--brand); margin-bottom: 8px; }
 .report-date { font-family: var(--serif); font-size: 38px; font-weight: 500; line-height: 1.15; }
+.report-video { margin: 0 0 40px; }
+.report-video-player {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  aspect-ratio: 16 / 9;
+  background: var(--warm-sand);
+  border-radius: 8px;
+}
 
 .section-title {
   font-family: var(--serif);

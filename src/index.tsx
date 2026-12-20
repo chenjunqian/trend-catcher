@@ -6,6 +6,7 @@ import type {
   MessageBatch,
   DurableObjectNamespace,
   SendEmail,
+  R2Bucket,
 } from "@cloudflare/workers-types";
 import { Container } from "@cloudflare/containers";
 import pages from "./routes/pages";
@@ -28,6 +29,9 @@ export type Bindings = {
   DEEPSEEK_API_KEY: string;
   EMAIL: SendEmail;
   INTERNAL_SECRET: string;
+  MEDIA?: R2Bucket;
+  MEDIA_BASE_URL?: string;
+  MEDIA_RETENTION_DAYS?: string;
 };
 
 const app = new Hono<{ Bindings: Bindings }>();

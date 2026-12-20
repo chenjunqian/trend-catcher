@@ -12,6 +12,36 @@ export interface ScrapeTask {
   updated_at: number;
 }
 
+
+export interface ReportMedia {
+  id: number;
+  report_type: "daily" | "weekly";
+  report_date: string;
+  lang: string;
+  kind: string;
+  status: "pending" | "ready" | "failed";
+  r2_key: string;
+  poster_r2_key: string | null;
+  captions_r2_key: string | null;
+  duration_seconds: number | null;
+  error_message: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ReportMediaInput {
+  report_type: "daily" | "weekly";
+  report_date: string;
+  lang: string;
+  kind?: string;
+  status: "pending" | "ready" | "failed";
+  r2_key: string;
+  poster_r2_key?: string | null;
+  captions_r2_key?: string | null;
+  duration_seconds?: number | null;
+  error_message?: string | null;
+}
+
 export interface DailySummary {
   id: number;
   summary_date: string;
@@ -379,12 +409,98 @@ export function getAllConfirmedSubscribers(
     .all();
 }
 
+
+export function getReportMedia(
+  db: D1Database,
+  reportType: "daily" | "weekly",
+  reportDate: string,
+  lang: string,
+  kind: string = "video"
+): Promise<ReportMedia | null> {
+  return db
+    .prepare(
+      `SELECT * FROM report_media
+       WHERE report_type = ? AND report_date = ? AND lang = ? AND kind = ?`
+    )
+    .bind(reportType, reportDate, lang, kind)
+    .first<ReportMedia>();
+}
+
+export function getReportMediaForDate(
+  db: D1Database,
+  reportType: "daily" | "weekly",
+  reportDate: string
+): Promise<D1Result<ReportMedia>> {
+  return db
+    .prepare(
+      `SELECT * FROM report_media
+       WHERE report_type = ? AND report_date = ?
+       ORDER BY lang ASC, kind ASC`
+    )
+    .bind(reportType, reportDate)
+    .all();
+}
+
+export function upsertReportMedia(db: D1Database, media: ReportMediaInput) {
+  const now = Math.floor(Date.now() / 1000);
+  const kind = media.kind ?? "video";
+  return db
+    .prepare(
+      `INSERT INTO report_media
+         (report_type, report_date, lang, kind, status, r2_key, poster_r2_key, captions_r2_key, duration_seconds, error_message, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(report_type, report_date, lang, kind) DO UPDATE SET
+         status = excluded.status,
+         r2_key = excluded.r2_key,
+         poster_r2_key = excluded.poster_r2_key,
+         captions_r2_key = excluded.captions_r2_key,
+         duration_seconds = excluded.duration_seconds,
+         error_message = excluded.error_message,
+         updated_at = excluded.updated_at`
+    )
+    .bind(
+      media.report_type,
+      media.report_date,
+      media.lang,
+      kind,
+      media.status,
+      media.r2_key,
+      media.poster_r2_key ?? null,
+      media.captions_r2_key ?? null,
+      media.duration_seconds ?? null,
+      media.error_message ?? null,
+      now,
+      now
+    )
+    .run();
+}
+
+export function getExpiredReportMedia(
+  db: D1Database,
+  cutoffDate: string
+): Promise<D1Result<ReportMedia>> {
+  return db
+    .prepare("SELECT * FROM report_media WHERE report_date < ?")
+    .bind(cutoffDate)
+    .all();
+}
+
+export function deleteReportMediaBefore(db: D1Database, cutoffDate: string) {
+  return db
+    .prepare("DELETE FROM report_media WHERE report_date < ?")
+    .bind(cutoffDate)
+    .run();
+}
+
 export interface HomeTimelineItem {
+
   type: "daily" | "weekly";
   display_date: string;
   created_at: number;
   full_report_en: string;
   full_report_zh: string;
+  has_video_en?: number;
+  has_video_zh?: number;
 }
 
 export function getHomeTimeline(
@@ -398,10 +514,14 @@ export function getHomeTimeline(
     return db
       .prepare(
         `SELECT * FROM (
-           SELECT 'daily' as type, summary_date as display_date, created_at, full_report_en, full_report_zh
+           SELECT 'daily' as type, summary_date as display_date, created_at, full_report_en, full_report_zh,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'daily' AND m.report_date = daily_summaries.summary_date AND m.lang = 'en' AND m.kind = 'video' AND m.status = 'ready') AS has_video_en,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'daily' AND m.report_date = daily_summaries.summary_date AND m.lang = 'zh' AND m.kind = 'video' AND m.status = 'ready') AS has_video_zh
            FROM daily_summaries
            UNION ALL
-           SELECT 'weekly' as type, week_start_date as display_date, created_at, full_report_en, full_report_zh
+           SELECT 'weekly' as type, week_start_date as display_date, created_at, full_report_en, full_report_zh,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'weekly' AND m.report_date = weekly_summaries.week_start_date AND m.lang = 'en' AND m.kind = 'video' AND m.status = 'ready') AS has_video_en,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'weekly' AND m.report_date = weekly_summaries.week_start_date AND m.lang = 'zh' AND m.kind = 'video' AND m.status = 'ready') AS has_video_zh
            FROM weekly_summaries
          )
          WHERE created_at < ?
@@ -415,10 +535,14 @@ export function getHomeTimeline(
   return db
     .prepare(
       `SELECT * FROM (
-         SELECT 'daily' as type, summary_date as display_date, created_at, full_report_en, full_report_zh
+         SELECT 'daily' as type, summary_date as display_date, created_at, full_report_en, full_report_zh,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'daily' AND m.report_date = daily_summaries.summary_date AND m.lang = 'en' AND m.kind = 'video' AND m.status = 'ready') AS has_video_en,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'daily' AND m.report_date = daily_summaries.summary_date AND m.lang = 'zh' AND m.kind = 'video' AND m.status = 'ready') AS has_video_zh
          FROM daily_summaries
          UNION ALL
-         SELECT 'weekly' as type, week_start_date as display_date, created_at, full_report_en, full_report_zh
+         SELECT 'weekly' as type, week_start_date as display_date, created_at, full_report_en, full_report_zh,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'weekly' AND m.report_date = weekly_summaries.week_start_date AND m.lang = 'en' AND m.kind = 'video' AND m.status = 'ready') AS has_video_en,
+             EXISTS(SELECT 1 FROM report_media m WHERE m.report_type = 'weekly' AND m.report_date = weekly_summaries.week_start_date AND m.lang = 'zh' AND m.kind = 'video' AND m.status = 'ready') AS has_video_zh
          FROM weekly_summaries
        )
        ORDER BY created_at DESC

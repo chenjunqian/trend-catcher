@@ -1,4 +1,9 @@
-const CACHE = "trend-catcher-v3";
+const CACHE = "trend-catcher-v4";
+const MEDIA_PATTERN = /\.(mp4|m4v|webm|mov|vtt|m3u8)$/i;
+
+function isMediaRequest(url) {
+  return url.pathname.startsWith("/media/") || MEDIA_PATTERN.test(url.pathname);
+}
 const OFFLINE_URL = "/offline";
 
 self.addEventListener("install", (event) => {
@@ -27,6 +32,7 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  if (isMediaRequest(new URL(event.request.url))) return;
 
   event.respondWith(
     (async () => {
