@@ -1,7 +1,8 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
-COPY . .
+RUN npm ci --omit=dev
+COPY tsconfig.json ./
+COPY src ./src
 EXPOSE 4000
-CMD ["npx", "tsx", "src/container/server.ts"]
+CMD ["./node_modules/.bin/tsx", "src/container/server.ts"]
