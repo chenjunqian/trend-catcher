@@ -112,6 +112,30 @@ describe("Home — paginated timeline", () => {
     expect(html).toContain('id="items-container"');
   });
 
+  it("shows a video badge when the current language has a ready video", () => {
+    const withVideo: HomeTimelineItem[] = [
+      { ...items[0], has_video_en: 1, has_video_zh: 0 },
+    ];
+    const html = render({ items: withVideo, lang: "en" });
+    expect(html).toContain('class="tag tag--video"');
+    expect(html).toContain("Video");
+  });
+
+  it("does not show the video badge when only the other language has a video", () => {
+    const zhOnly: HomeTimelineItem[] = [
+      { ...items[0], has_video_en: 0, has_video_zh: 1 },
+    ];
+    expect(render({ items: zhOnly, lang: "en" })).not.toContain('class="tag tag--video"');
+    const zhHtml = render({ items: zhOnly, lang: "zh" });
+    expect(zhHtml).toContain('class="tag tag--video"');
+    expect(zhHtml).toContain("视频");
+  });
+
+  it("does not show a video badge when no video exists", () => {
+    const html = render({ items: [items[2]], lang: "en" });
+    expect(html).not.toContain('class="tag tag--video"');
+  });
+
   it("renders kami site header with serif wordmark", () => {
     const html = render();
     expect(html).toContain('class="site-header"');

@@ -8,7 +8,7 @@ const swCode = readFileSync(resolve(__dirname, "../../public/sw.js"), "utf-8");
 
 describe("service worker", () => {
   it("contains a valid cache name", () => {
-    expect(swCode).toContain('const CACHE = "trend-catcher-v3"');
+    expect(swCode).toContain('const CACHE = "trend-catcher-v4"');
   });
 
   it("listens for install event", () => {
@@ -41,5 +41,11 @@ describe("service worker", () => {
 
   it("caches the manifest", () => {
     expect(swCode).toContain('"/manifest.json"');
+  });
+
+  it("skips media requests so video keeps Range playback", () => {
+    expect(swCode).toContain("function isMediaRequest(url)");
+    expect(swCode).toContain('url.pathname.startsWith("/media/")');
+    expect(swCode).toContain("if (isMediaRequest(new URL(event.request.url))) return;");
   });
 });

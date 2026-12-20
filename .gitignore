@@ -1,5 +1,6 @@
 # Logs
 logs
+/logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -143,3 +144,9 @@ vite.config.ts.timestamp-*
 .vite/
 .dev.vars
 .wrangler
+
+.dev.vars*
+!.dev.vars.example
+.cloudflare/
+
+tmp/

@@ -46,15 +46,19 @@ const Home: FC<HomeProps> = ({ items, nextCursor, lang, path }) => {
                   : item.display_date;
 
               const report = lang === "zh" ? item.full_report_zh : item.full_report_en;
+              const hasVideo = lang === "zh" ? !!item.has_video_zh : !!item.has_video_en;
 
               return (
                 <a href={href} class="entry">
                   <div class="entry-top">
                     <span class="entry-date">{label}</span>
-                    <span
-                      class={`tag${item.type === "weekly" ? " tag--weekly" : ""}`}
-                    >
-                      {badgeText}
+                    <span class="entry-badges">
+                      {hasVideo && <span class="tag tag--video">{t(lang, "badge.video")}</span>}
+                      <span
+                        class={`tag${item.type === "weekly" ? " tag--weekly" : ""}`}
+                      >
+                        {badgeText}
+                      </span>
                     </span>
                   </div>
                   <p class="entry-preview">

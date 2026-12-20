@@ -4,15 +4,19 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "DOCKER_BUILDKIT=1 wrangler dev --local",
-    "deploy": "wrangler deploy",
-    "db:create": "wrangler d1 create trend-catcher-db",
-    "db:migrate": "wrangler d1 execute trend-catcher-db --file=./src/db/schema.sql",
-    "db:migrate:local": "wrangler d1 execute trend-catcher-db --local --file=./src/db/schema.sql",
+    "dev": "DOCKER_BUILDKIT=1 cf dev",
+    "deploy": "cf deploy",
+    "db:create": "cf d1 create --name trend-catcher-db",
+    "db:migrate": "cf d1 raw 7a46a8d3-0b26-4d48-bbd2-f7f3d87de58b --sql \"$(cat src/db/schema.sql)\"",
+    "db:migrate:local": "cf d1 raw 7a46a8d3-0b26-4d48-bbd2-f7f3d87de58b --local --sql \"$(cat src/db/schema.sql)\"",
     "test:scrapers": "npx tsx scripts/test-scrapers.ts",
     "it-test": "npx tsx scripts/it-test.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build": "cf build",
+    "cf-typegen": "cf workers types",
+    "media:schedule": "bun scripts/media/generate-report-video.ts",
+    "media:once": "bun scripts/media/generate-report-video.ts --once"
   },
   "dependencies": {
     "@ai-sdk/openai": "^1.1.13",
@@ -24,12 +28,15 @@
     "tsx": "^4.22.4"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
     "@cloudflare/vitest-pool-workers": "^0.16.11",
     "@cloudflare/workers-types": "^4.20250505.0",
     "@types/node": "^25.9.1",
+    "cf": "^1.2.0",
     "typescript": "^5.7.3",
     "undici": "^8.3.0",
+    "vite": "^8.0.0",
     "vitest": "^4.1.8",
-    "wrangler": "^4.96.0"
+    "wrangler": "^4.176.0"
   }
 }

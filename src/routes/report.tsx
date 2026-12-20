@@ -3,6 +3,7 @@ import type { DailySummary, WeeklySummary } from "../db/client";
 import type { Lang } from "../i18n";
 import { t } from "../i18n";
 import type { SiteSummaryEntry } from "../aggregator/tools";
+import type { ReportVideo } from "../utils/media";
 import Layout from "./layout";
 import { renderMarkdown } from "./markdown";
 
@@ -11,6 +12,7 @@ interface ReportProps {
   lang: Lang;
   path: string;
   isWeekly?: boolean;
+  video?: ReportVideo | null;
 }
 
 function parseSiteSummaries(raw: string): Record<string, SiteSummaryEntry> {
@@ -33,7 +35,7 @@ function getReportDate(summary: DailySummary | WeeklySummary, isWeekly?: boolean
   return (summary as DailySummary).summary_date;
 }
 
-const Report: FC<ReportProps> = ({ summary, lang, path, isWeekly }) => {
+const Report: FC<ReportProps> = ({ summary, lang, path, isWeekly, video }) => {
   const siteSummaries = parseSiteSummaries(summary.site_summaries);
   const displayDate = getReportDate(summary, isWeekly);
 
@@ -54,6 +56,32 @@ const Report: FC<ReportProps> = ({ summary, lang, path, isWeekly }) => {
         </p>
         <h1 class="report-date">{displayDate}</h1>
       </header>
+
+      {video && (
+        <section class="report-video" aria-label={t(lang, "report.video")}>
+          <video
+            class="report-video-player"
+            controls
+            playsinline
+            preload="metadata"
+            poster={video.poster}
+            width="1280"
+            height="720"
+          >
+            <source src={video.src} type="video/mp4" />
+            {video.captions && (
+              <track
+                kind="subtitles"
+                src={video.captions}
+                srclang={lang}
+                label={lang === "zh" ? "中文" : "English"}
+                default
+              />
+            )}
+            {t(lang, "report.video_unsupported")}
+          </video>
+        </section>
+      )}
 
       {hasSummaries && (
         <section class="summaries-container">

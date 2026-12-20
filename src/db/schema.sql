@@ -47,3 +47,22 @@ CREATE TABLE IF NOT EXISTS newsletter_subscribers (
 
 CREATE INDEX IF NOT EXISTS idx_subscribers_email ON newsletter_subscribers (email);
 CREATE INDEX IF NOT EXISTS idx_subscribers_token ON newsletter_subscribers (unsubscribe_token);
+
+CREATE TABLE IF NOT EXISTS report_media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_type TEXT NOT NULL,                  -- 'daily' | 'weekly'
+    report_date TEXT NOT NULL,                  -- YYYY-MM-DD (weekly: week Monday)
+    lang TEXT NOT NULL,                         -- 'en' | 'zh'
+    kind TEXT NOT NULL DEFAULT 'video',
+    status TEXT NOT NULL DEFAULT 'pending',     -- 'pending' | 'ready' | 'failed'
+    r2_key TEXT NOT NULL,
+    poster_r2_key TEXT,
+    captions_r2_key TEXT,
+    duration_seconds INTEGER,
+    error_message TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (report_type, report_date, lang, kind)
+);
+
+CREATE INDEX IF NOT EXISTS idx_report_media_lookup ON report_media (report_type, report_date, lang, status);

@@ -17,6 +17,7 @@ Trend Catcher is an AI-powered trend aggregator for indie developers. Every day,
 | **Weekly Synthesis** | Every Sunday, a bird's-eye view of the week's trends — cross-referenced across sources |
 | **Email Newsletter** | Reports delivered straight to your inbox (double opt-in, one-click unsubscribe) |
 | **Web Dashboard** | Browse reports at `/reports/:date`, with cursor pagination and i18n (`?lang=en` / `?lang=zh`) |
+| **Report Video** | Optional bilingual video (1K 16:9) per report, generated locally at 08:15 and served from R2 |
 | **PWA** | Installable as an app with offline support |
 
 ---
@@ -33,9 +34,10 @@ npm install
 cp .env.example .dev.vars
 # Edit .dev.vars: set DEEPSEEK_API_KEY and INTERNAL_SECRET
 
-# 3. Create D1 database
-npx wrangler d1 create trend-catcher-db
-# Copy the returned database_id into wrangler.toml
+# 3. Sign in to Cloudflare CLI and create D1 database
+npx cf auth login
+npx cf d1 create --name trend-catcher-db
+# Copy the returned database_id into cloudflare.config.ts
 
 # 4. Run migration & start
 npm run db:migrate:local
@@ -77,10 +79,30 @@ curl -X POST http://localhost:8787/internal/trigger \
 ### Deploy
 
 ```bash
-npx wrangler secret put DEEPSEEK_API_KEY
-npx wrangler secret put INTERNAL_SECRET
+cf workers secrets update DEEPSEEK_API_KEY --worker trend-catcher --text "$DEEPSEEK_API_KEY"
+cf workers secrets update INTERNAL_SECRET --worker trend-catcher --text "$INTERNAL_SECRET"
 npm run deploy
 ```
+
+### Report Videos (local Bun script)
+
+Daily/weekly videos are generated on the local machine (never in Workers/Containers) and embedded into the report pages via R2 + D1 metadata.
+
+```bash
+# One-time: create the R2 media bucket (already created for trend-catcher)
+cf r2 buckets create --name trend-catcher-media
+
+# Run the scheduler in tmux (daily at 08:15 Asia/Shanghai; Sunday also weekly)
+bun scripts/media/generate-report-video.ts
+
+# Or generate once now; without --type/--date it picks the latest available daily report,
+# and without --lang it generates both zh and en
+bun scripts/media/generate-report-video.ts --once
+bun scripts/media/generate-report-video.ts --once --type weekly   # latest weekly report
+bun scripts/media/generate-report-video.ts --once --date 2026-12-20 --lang zh
+```
+
+Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, `MINIMAX_API_KEY` from the environment or `~/.zshrc.local`, invokes local `pi` with `/skill:explainroo` to render a 1280x720 (1K) 16:9 video with MiniMax TTS narration, validates/upload the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
 
 Cron runs automatically at UTC 0:00 AM (8:00 AM Beijing) daily.
 
@@ -159,7 +181,8 @@ Cron Trigger (UTC 0:00 AM / 8:00 AM Beijing)
 
 ```
 trend-catcher/
-├── wrangler.toml
+├── cloudflare.config.ts       # Cloudflare CLI project config (bindings, triggers, container)
+├── vite.config.mts            # Vite + Cloudflare Vite plugin bundler
 ├── Dockerfile
 ├── src/
 │   ├── index.tsx              # Hono entry, queue/cron handlers, AggregatorContainer DO
@@ -187,8 +210,10 @@ trend-catcher/
 | Database | Cloudflare D1 (SQLite) |
 | Queue | Cloudflare Queues |
 | LLM | DeepSeek (`deepseek-v4-flash`, OpenAI SDK) |
-| Email | Cloudflare Email Send (`[[send_email]]`) |
-| Testing | Vitest (16 test files) |
+| Email | Cloudflare Email Send (`bindings.sendEmail()`) |
+| Media storage | Cloudflare R2 (`MEDIA` bucket) |
+| CLI / build | Cloudflare CLI (`cf`) + Vite 8 / `@cloudflare/vite-plugin` 2.0 |
+| Testing | Vitest (27 test files) |
 
 ---
 

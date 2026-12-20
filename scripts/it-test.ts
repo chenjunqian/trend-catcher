@@ -1,6 +1,5 @@
-import { execSync } from "child_process";
-import { writeFileSync, unlinkSync, readFileSync, existsSync } from "fs";
-import { tmpdir } from "os";
+import { execSync, execFileSync } from "child_process";
+import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import "./proxy";
 import { fetchProductHuntTop20 } from "../src/tasks/processors/producthunt";
@@ -11,7 +10,7 @@ import { getTodayDateString, getLastWeekMonday, getDateRangeForWeek } from "../s
 const TASK_ID_PH = "producthunt_top10";
 const TASK_ID_HN = "hackernews_top30";
 const TASK_ID_GH = "github_trending";
-const D1_DB = "trend-catcher-db";
+const D1_DB = "7a46a8d3-0b26-4d48-bbd2-f7f3d87de58b";
 const NOW = Math.floor(Date.now() / 1000);
 const DATE = getTodayDateString();
 
@@ -27,23 +26,18 @@ function getSecret(): string {
 }
 const SECRET = getSecret();
 
-function wrangler(sql: string) {
-  const file = join(tmpdir(), `it-test-${Date.now()}.sql`);
-  writeFileSync(file, sql);
+function d1(sql: string) {
   console.log(`  [D1] ${sql.slice(0, 80)}...`);
-  try {
-    execSync(
-      `npx wrangler d1 execute ${D1_DB} --local --file=${file}`,
-      { stdio: "pipe" }
-    );
-  } finally {
-    unlinkSync(file);
-  }
+  execFileSync(
+    "npx",
+    ["cf", "d1", "raw", D1_DB, "--local", "--sql", sql],
+    { stdio: "pipe" }
+  );
 }
 
 function insertTask(id: string, website: string, item: string, rawData: string) {
   const escaped = rawData.replace(/'/g, "''");
-  wrangler(
+  d1(
     `INSERT OR REPLACE INTO scrape_tasks (id, scheduled_date, website, item, status, raw_data, created_at, updated_at) VALUES ('${DATE}_${id}', '${DATE}', '${website}', '${item}', 'completed', '${escaped}', ${NOW}, ${NOW});`
   );
 }
@@ -106,7 +100,7 @@ async function main() {
   // ── Phase 2: Reset + Insert into D1 ────────────
   console.log("── Phase 2: Writing to D1 ──");
 
-  wrangler(`DELETE FROM scrape_tasks WHERE scheduled_date = '${DATE}';`);
+  d1(`DELETE FROM scrape_tasks WHERE scheduled_date = '${DATE}';`);
 
   if (Array.isArray(ph) && ph.length > 0) {
     insertTask(TASK_ID_PH, "producthunt", "top10", JSON.stringify(ph));
@@ -152,8 +146,8 @@ async function main() {
 
   // 5a: Insert daily_summaries for all 7 days of the past week
   console.log("  5a: Inserting daily_summaries for the week...");
-  wrangler(`DELETE FROM daily_summaries WHERE summary_date >= '${weekMonday}' AND summary_date <= '${weekDates[6]}';`);
-  wrangler(`DELETE FROM weekly_summaries WHERE week_start_date = '${weekMonday}';`);
+  d1(`DELETE FROM daily_summaries WHERE summary_date >= '${weekMonday}' AND summary_date <= '${weekDates[6]}';`);
+  d1(`DELETE FROM weekly_summaries WHERE week_start_date = '${weekMonday}';`);
 
   for (const d of weekDates) {
     const siteSummaries = JSON.stringify({
@@ -165,7 +159,7 @@ async function main() {
     const escapedSummaries = siteSummaries.replace(/'/g, "''");
     const escapedEn = `## ${d} Report\\n\\nDaily trend report for ${d}.`.replace(/'/g, "''");
     const escapedZh = `## ${d} 报告\\n\\n${d}的每日趋势报告。`.replace(/'/g, "''");
-    wrangler(
+    d1(
       `INSERT OR REPLACE INTO daily_summaries (summary_date, full_report_en, full_report_zh, site_summaries, is_notified, created_at, updated_at) VALUES ('${d}', '${escapedEn}', '${escapedZh}', '${escapedSummaries}', 1, ${NOW}, ${NOW});`
     );
   }
