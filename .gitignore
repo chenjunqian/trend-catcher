@@ -150,3 +150,7 @@ vite.config.ts.timestamp-*
 .cloudflare/
 
 tmp/
+
+# Python bytecode
+__pycache__/
+*.py[cod]

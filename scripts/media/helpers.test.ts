@@ -15,6 +15,7 @@ import {
   extractShellExport,
   parseCliArgs,
   buildVideoPrompt,
+  narratorVoice,
 } from "./helpers";
 
 function utc(year: number, month: number, day: number, hour: number, minute = 0) {
@@ -107,7 +108,7 @@ describe("env parsing", () => {
 });
 
 describe("parseCliArgs", () => {
-  it("defaults to scheduler mode with daily and all languages", () => {
+  it("defaults to scheduler mode with daily, all languages and hyperframes", () => {
     expect(parseCliArgs([])).toEqual({
       once: false,
       help: false,
@@ -151,6 +152,13 @@ describe("parseCliArgs", () => {
   });
 });
 
+describe("narratorVoice", () => {
+  it("picks a bright female voice for both languages", () => {
+    expect(narratorVoice("zh")).toBe("female-shaonv");
+    expect(narratorVoice("en")).toBe("English_Graceful_Lady");
+  });
+});
+
 describe("buildVideoPrompt", () => {
   const prompt = buildVideoPrompt({
     type: "daily",
@@ -158,17 +166,26 @@ describe("buildVideoPrompt", () => {
     lang: "zh",
     workdir: "/repo/tmp/media/daily-2026-12-20-zh",
     reportFile: "/repo/tmp/media/daily-2026-12-20-zh/report.json",
+    imagesManifestFile:
+      "/repo/tmp/media/daily-2026-12-20-zh/source-images/manifest.json",
   });
 
-  it("forces the explainroo skill and hard requirements", () => {
-    expect(prompt.startsWith("/skill:explainroo ")).toBe(true);
+  it("defaults to a HyperFrames composition with smaller captions and MiniMax TTS", () => {
+    expect(prompt.startsWith("/skill:hyperframes ")).toBe(true);
     expect(prompt).toContain("2026-12-20");
-    expect(prompt).toContain("1280x720");
+    expect(prompt).toContain("1280");
+    expect(prompt).toContain("720");
+    expect(prompt).toContain("hyperframes render");
     expect(prompt).toContain("mmx_tts.py");
-    expect(prompt).toContain('"provider": "recording"');
-    expect(prompt).toContain("--out /repo/tmp/media/daily-2026-12-20-zh/out/video.mp4");
+    expect(prompt).toContain("--voice female-shaonv");
+    expect(prompt).toContain("--subtitle");
+    expect(prompt).toContain("/repo/tmp/media/daily-2026-12-20-zh/out/video.mp4");
+    expect(prompt).toContain("source-images/manifest.json");
+    expect(prompt).toContain("3D");
     expect(prompt).toContain("不要上传 R2");
     expect(prompt).toContain("不要调用 /internal/media/callback");
+    expect(prompt).toContain("telemetry");
+    expect(prompt).not.toContain("explainroo");
   });
 
   it("uses English narration settings for en", () => {
@@ -180,7 +197,7 @@ describe("buildVideoPrompt", () => {
       reportFile: "/w/report.json",
     });
     expect(enPrompt).toContain("English");
-    expect(enPrompt).toContain("--voice presenter_male --lang English");
+    expect(enPrompt).toContain("--voice English_Graceful_Lady --lang English");
     expect(enPrompt).toContain("90-120 秒");
   });
 });
