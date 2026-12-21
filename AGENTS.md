@@ -12,7 +12,7 @@
 - **Queue**: Cloudflare Queues
 - **Cron**: Daily at UTC 0:00 AM (8:00 AM Beijing)
 - **LLM**: DeepSeek (via `@ai-sdk/openai` → `api.deepseek.com/v1`)
-- **Video tooling (local machine only)**: `explainroo` + `minimax-media` project skills (MiniMax TTS narration, MiniMax images); never bundled or executed in the Worker/Container
+- **Video tooling (local machine only)**: HyperFrames + `minimax-media` project skills (HTML/3D compositions, MiniMax TTS narration, source-image prefetch); never bundled or executed in the Worker/Container
 - **Email**: Cloudflare Email Send (`[[send_email]]` binding, no API key needed)
 - **Language**: TypeScript (strict mode), all code and configuration in English
 
@@ -90,10 +90,9 @@ Daily / weekly report text saved in D1 (Worker + Container)
       ↓
 [Local machine] media job (manual or cron/scheduler)
   → pulls report text + site_summaries from the site/D1 (internal API + INTERNAL_SECRET)
-  → writes script.md + scenes.js
-  → narration: minimax-media skill `scripts/mmx_tts.py` → assets/narration/*.mp3
-  → optional stills/images: minimax-media skill `scripts/mmx_image.py`
-  → explainroo renders the MP4 (+ poster, .vtt captions) with the recording voice provider
+  → prefetches real project/article images (og:image, GitHub social previews, direct images) into tmp/media/.../source-images + manifest.json
+  → pi writes a HyperFrames HTML composition with local images, code-generated 3D fallbacks, and MiniMax TTS narration (`mmx_tts.py --subtitle`)
+  → HyperFrames renders the MP4 (+ snapshot poster, .vtt captions from narration timestamps)
       ↓
   → uploads MP4 / poster / captions to Cloudflare R2
   → calls POST /internal/media/callback (Bearer INTERNAL_SECRET) to upsert the D1 media row
@@ -133,7 +132,7 @@ Routes are split into two Hono sub-apps mounted in `src/index.tsx`:
 - **Newsletter with double opt-in**: Subscribers table with `is_confirmed` flag. A confirmation email is sent on subscribe; users click a link to confirm. Unsubscribe uses a unique per-subscriber token.
 - **Cursor pagination**: Homepage timeline uses cursor-based pagination (`created_at` timestamp, 20 items per page) for efficient infinite scroll.
 - **Kami design system**: Screen pages follow the Kami editorial language — parchment `#f5f4ed` background, single ink-blue accent `#1B365D`, one serif per page (Charter/Georgia for EN, TsangerJinKai02 subset for ZH), warm-toned grays, no decorative rules or italics. Shared tokens and primitives live in `src/routes/styles.ts`; the ZH webfont is frequency-sliced into `unicode-range` woff2 chunks by `scripts/subset-fonts.py`, so browsers fetch only the chunks covering the glyphs on the page. Chunk order comes from `scripts/data/cjk-frequency.txt`, the manifest is generated into `src/routes/font-chunks.ts`. `theme-color` is `#f5f4ed`.
-- **No media generation in Worker or Container (CRITICAL)**: Workers have a 10ms CPU cron budget and a 5-minute queue window; the AggregatorContainer is 0.25 vCPU / 1 GiB. Neither can run headless Chrome, Remotion/HyperFrames, explainroo, ffmpeg encoding, TTS synthesis or image generation. The Worker only generates text and HTML. All multimedia (videos, posters, captions, TTS audio, generated images) is produced outside Cloudflare and stored in R2. Do not add video/ffmpeg/TTS/image-generation dependencies to the Worker bundle or to the container import chain (`aggregator/*` shared modules).
+- **No media generation in Worker or Container (CRITICAL)**: Workers have a 10ms CPU cron budget and a 5-minute queue window; the AggregatorContainer is 0.25 vCPU / 1 GiB. Neither can run headless Chrome, HyperFrames, Remotion, ffmpeg encoding, TTS synthesis, image prefetch or image generation. The Worker only generates text and HTML. All multimedia (videos, posters, captions, TTS audio, generated images) is produced outside Cloudflare and stored in R2. Do not add video/ffmpeg/TTS/image-generation dependencies to the Worker bundle or to the container import chain (`aggregator/*` shared modules).
 - **D1 stores media metadata, R2 stores media bytes**: Never store binary media in D1 or in `public/`. The `report_media` table keeps `(report_type, report_date, lang, kind, r2_key, poster_r2_key, captions_r2_key, duration_seconds, status, ...)` with an idempotent upsert on `(report_type, report_date, lang, kind)` and `status` in `pending | ready | failed`. Deterministic R2 keys, e.g. `media/{daily|weekly}/{date}/{lang}/video.mp4`, `poster.jpg`, `captions.vtt`.
 - **Report video embedding**: `src/routes/report.tsx` embeds a video section above the report body only when a `ready` media row exists for the current `lang`; otherwise the page stays text-only. Do not attach video to emails — link to the report page. The service worker must NOT cache MP4/media responses (keep them network-only with Range support).
 
@@ -143,7 +142,7 @@ Routes are split into two Hono sub-apps mounted in `src/index.tsx`:
 
 ```
 trend-catcher/
-├── .agents/skills/            # Project-scoped skills (kami, explainroo, minimax-media); local tooling, never bundled in the Worker
+├── .agents/skills/            # Project-scoped skills (kami, hyperframes + core skills, media-use, minimax-media); local tooling, never bundled in the Worker
 ├── cloudflare.config.ts       # Cloudflare CLI config (Worker, bindings, triggers, Container, exports)
 ├── vite.config.mts            # Vite + @cloudflare/vite-plugin bundler config
 ├── Dockerfile                 # Container image (Node.js 22 Alpine, tsx runtime, port 4000)
@@ -245,7 +244,7 @@ Users can watch a short video of each daily/weekly report instead of only readin
 
 - **Worker**: text aggregation, D1, HTML pages, media metadata reads, internal callback/export endpoints, optional R2 fallback streaming. No rendering, no ffmpeg, no TTS/image API calls.
 - **Container**: text aggregation LLM loop only. No media work.
-- **Local machine** (or external runner): media generation with `.agents/skills/explainroo` + `.agents/skills/minimax-media`. Holds `MINIMAX_API_KEY`, R2 credentials and report text; never deploys these skills or secrets into the Worker.
+- **Local machine** (or external runner): media generation with `.agents/skills/hyperframes*` + `.agents/skills/minimax-media`. Prefetches source images via `scripts/media/images.ts`, holds `MINIMAX_API_KEY`, R2 credentials and report text; never deploys these skills or secrets into the Worker.
 - **R2**: the only home for media bytes (MP4, poster JPEG, WebVTT captions).
 
 ### What exists in code
@@ -258,8 +257,8 @@ Users can watch a short video of each daily/weekly report instead of only readin
 6. **Report page** (`src/routes/pages.tsx`, `src/routes/report.tsx`): loads the `ready` media row for the page's `lang`, renders `<video controls playsinline preload="metadata" poster>` + `<source type="video/mp4">` + `<track kind="subtitles">` above the report body; text-only fallback when absent. `GET /media/*` streams R2 objects with Range (206/416) and cache headers when `MEDIA_BASE_URL` is empty.
 7. **Home timeline** (`src/routes/home.tsx`): shows a `Video` / `视频` badge when the current language has a ready video (`home.tsx` + `src/i18n/index.ts` `badge.video`).
 8. **PWA** (`public/sw.js`): cache bumped to `trend-catcher-v4`; media requests (`/media/`, `.mp4/.webm/.mov/.vtt/.m3u8`) bypass the service worker so Range playback works and video is never cached.
-9. **Styles** (`src/routes/styles.ts`): `.report-video`, `.report-video-player` (16:9, Kami tokens), `.tag--video`, `.entry-badges`.
-10. **Local generator (`scripts/media/generate-report-video.ts`, Bun)**: scheduler mode runs daily at **08:15 Asia/Shanghai** (Sunday also runs the weekly report for the week ending that day); `--once` runs one report immediately and, when `--date` is omitted, defaults to the latest available report of `--type` (default `daily`; `--lang` defaults to `all`). For each language (`zh`, `en`) it pulls `GET /internal/reports/:type/:date`, writes `report.json` under `tmp/media/{type}-{date}-{lang}/`, runs headless pi (`pi --print --approve --no-context-files --provider deepseek --model deepseek-flash --thinking medium --tools read,bash,edit,write,grep,find,ls --skill .agents/skills/explainroo --skill .agents/skills/minimax-media "/skill:explainroo ..."`) which renders an explainroo project at **1280x720 (1K), 16:9, watermark off** with MiniMax TTS narration (`mmx_tts.py`, recording provider) and code-only visuals, uploading nothing. The script then validates `out/video.mp4` dimensions (must be 1280x720) with `ffprobe`, uploads `video.mp4` / `video.cover.jpg` / `video.vtt` via `cf r2 objects put` into `trend-catcher-media`, and calls `POST /internal/media/callback` (`ready` or `failed`). It skips languages whose media row is already `ready` unless `--force`. Weekdays enforce an **08:52 CST off-peak deadline** (DeepSeek peak starts 09:00); weekends have no deadline (DeepSeek off-peak all day). Report text is served by the existing Worker/Container; no media work happens there. Script logs append to `logs/media.log` inside the project (gitignored; override with `MEDIA_LOG_FILE`); per-run pi output also stays in `tmp/media/.../pi.log`.
+9. **Styles** (`src/routes/styles.ts`): `.report-video`, `.report-video-player` (16:9, Kami tokens), `.report-video-player::cue` (smaller 0.8em subtitles), `.tag--video`, `.entry-badges`.
+10. **Local generator (`scripts/media/generate-report-video.ts`, Bun)**: scheduler mode runs daily at **08:15 Asia/Shanghai** (Sunday also runs the weekly report for the week ending that day); `--once` runs one report immediately and, when `--date` is omitted, defaults to the latest available report of `--type` (default `daily`; `--lang` defaults to `all`). For each language (`zh`, `en`) it pulls `GET /internal/reports/:type/:date`, writes `report.json` under `tmp/media/{type}-{date}-{lang}/`, prefetches candidate project/article images into `source-images/` + `manifest.json` via `scripts/media/images.ts` (markdown links → og:image/twitter:image, direct image URLs, GitHub social previews with avatar fallback; validates content-type/size/dimensions; failures skipped), then runs headless pi with HyperFrames core skills + `minimax-media` (`pi --print --approve --no-context-files --provider deepseek --model deepseek-flash --thinking medium --tools read,bash,edit,write,grep,find,ls --skill .agents/skills/hyperframes ...`). The prompt requires an autonomous **1280x720, 30fps** HyperFrames HTML composition with MiniMax TTS narration (`mmx_tts.py --subtitle`, sweet female voices: `female-shaonv` zh / `English_Graceful_Lady` en), real source images for key projects, deterministic code-generated 3D/procedural visuals when images are missing, sidecar VTT subtitles (no burned captions), a poster frame, `hyperframes check`/`snapshot --review`/`render`, no paid services and telemetry disabled. The script then validates `out/video.mp4` dimensions (must be 1280x720) with `ffprobe` (fallback poster extraction via ffmpeg if missing), uploads `video.mp4` / `video.cover.jpg` / `video.vtt` via `cf r2 objects put` into `trend-catcher-media`, and calls `POST /internal/media/callback` (`ready` or `failed`). It skips languages whose media row is already `ready` unless `--force`. Weekdays enforce an **08:52 CST off-peak deadline** (DeepSeek peak starts 09:00); weekends have no deadline (DeepSeek off-peak all day). Report text is served by the existing Worker/Container; no media work happens there. Script logs append to `logs/media.log` inside the project (gitignored; override with `MEDIA_LOG_FILE`); per-run pi output also stays in `tmp/media/.../pi.log`.
 11. **Local proxy fallback (`scripts/proxy.ts`)**: local scripts try direct connections first; on a connection error they retry once through `https_proxy`/`HTTPS_PROXY`/`PROXY_URL` (default `http://127.0.0.1:7890`). Set the env value to blank to disable fallback.
 
 ### Still to do
@@ -401,7 +400,8 @@ src/
 scripts/
 ├── proxy.test.ts
 └── media/
-    └── helpers.test.ts
+    ├── helpers.test.ts
+    └── images.test.ts
 ```
 
 ### What to Test
@@ -569,7 +569,7 @@ This runs `scripts/test-scrapers.ts` which tests all three scrapers against live
 
 ## Important Constraints
 
-- **No media generation in Worker/Container**: video/audio/image generation, TTS, ffmpeg, headless Chrome, explainroo/Remotion/HyperFrames and any encoding/transcoding must run outside Cloudflare (local machine or external runner). Worker only generates text reports and HTML; Container only runs the text LLM aggregation loop.
+- **No media generation in Worker/Container**: video/audio/image generation, TTS, ffmpeg, headless Chrome, HyperFrames/Remotion and any encoding/transcoding must run outside Cloudflare (local machine or external runner). Worker only generates text reports and HTML; Container only runs the text LLM aggregation loop.
 - **R2 is the media store**: generated videos, posters and subtitles go to Cloudflare R2; D1 holds only metadata (keys, status, duration). Pages read metadata and reference R2 URLs; emails link to the page and never attach video.
 - **Cloudflare free tier**: Cron trigger must finish within 10ms CPU (only enqueue tasks, no I/O)
 - **Queue consumer**: Up to 5-minute execution window — scrapers + aggregation run here

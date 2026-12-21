@@ -102,7 +102,7 @@ bun scripts/media/generate-report-video.ts --once --type weekly   # latest weekl
 bun scripts/media/generate-report-video.ts --once --date 2026-12-20 --lang zh
 ```
 
-Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, `MINIMAX_API_KEY` from the environment or `~/.zshrc.local`, invokes local `pi` with `/skill:explainroo` to render a 1280x720 (1K) 16:9 video with MiniMax TTS narration, validates/upload the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
+Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, `MINIMAX_API_KEY` from the environment or `~/.zshrc.local`, prefetches real project/article images into each run's `source-images/` folder, then invokes local `pi` with `/skill:hyperframes` to render a 1280x720 16:9 video with MiniMax TTS narration (sweet female voice), real source images and code-generated 3D fallbacks, validates/upload the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
 
 Cron runs automatically at UTC 0:00 AM (8:00 AM Beijing) daily.
 

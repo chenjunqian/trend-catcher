@@ -1,23 +1,49 @@
 {
-  "version": 1,
   "skills": {
-    "explainroo": {
-      "source": "vincentsch/explainroo",
-      "sourceType": "github",
-      "skillPath": "skills/explainroo/SKILL.md",
-      "computedHash": "f13cac4f65112ac1255c174a1bc39029b6398a72aa76b18201bd3acfc5d04d22"
+    "hyperframes": {
+      "commit": "b9c201737a7bb17cbef37eb00f79937ab266fee3",
+      "computedHash": "2a713415e4d938b872f5cef8737fa58e4eb1febf3660b7d83aaec9ff44ca345b",
+      "installMode": "copy",
+      "skillPath": "skills/hyperframes/SKILL.md",
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github"
+    },
+    "hyperframes-cli": {
+      "commit": "b9c201737a7bb17cbef37eb00f79937ab266fee3",
+      "computedHash": "a2752bfe572a41a599075455b1d4682b755293bc07a72ff0e0a63f550e660f0d",
+      "installMode": "copy",
+      "skillPath": "skills/hyperframes-cli/SKILL.md",
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github"
+    },
+    "hyperframes-registry": {
+      "commit": "b9c201737a7bb17cbef37eb00f79937ab266fee3",
+      "computedHash": "a13b092ac3a6f006eea7655ee0da05bb73518b75068d2ea2c575f6f3ffb2ae54",
+      "installMode": "copy",
+      "skillPath": "skills/hyperframes-registry/SKILL.md",
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github"
     },
     "kami": {
-      "source": "tw93/kami",
-      "sourceType": "github",
+      "computedHash": "191137a7a108b69fdb1520d14111388ff99620a3ab4df46cdb8545e600e84208",
       "skillPath": "skills/kami/SKILL.md",
-      "computedHash": "0c53f07b1d56b2ba11cfd89c1cf6e8d47e7c8a682d2c5588d7b478d1cd014007"
+      "source": "tw93/kami",
+      "sourceType": "github"
+    },
+    "media-use": {
+      "commit": "b9c201737a7bb17cbef37eb00f79937ab266fee3",
+      "computedHash": "7c22db3e9416fbb1b5790bc3d5c38cee1905abece209688d2b0920a5f3162953",
+      "installMode": "copy",
+      "skillPath": "skills/media-use/SKILL.md",
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github"
     },
     "minimax-media": {
-      "source": "chenjunqian/minimax-media-skill",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "SKILL.md",
-      "computedHash": "22943531557b07b9285c7ae6d3347ea7aae291cf32a1757c8c64ba7e62f81d68"
+      "source": "chenjunqian/minimax-media-skill",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

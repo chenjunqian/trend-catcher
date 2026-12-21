@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import "../proxy";
 import { dirname, resolve } from "node:path";
 import {
   buildVideoPrompt,
@@ -20,6 +21,7 @@ import {
   toCstParts,
 } from "./helpers";
 import type { CliOptions } from "./helpers";
+import { prefetchReportImages } from "./images";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const WORK_ROOT = resolve(ROOT, "tmp/media");
@@ -201,10 +203,8 @@ function buildPiArgs(prompt: string): string[] {
   const provider = process.env.PI_PROVIDER || "deepseek";
   const model = process.env.PI_MODEL || "deepseek-flash";
   const thinking = process.env.PI_THINKING || "medium";
-  const skills = [
-    resolve(ROOT, ".agents/skills/explainroo"),
-    resolve(ROOT, ".agents/skills/minimax-media"),
-  ];
+  const skillNames = ["hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use", "minimax-media"];
+  const skills = skillNames.map((name) => resolve(ROOT, `.agents/skills/${name}`));
 
   const args = [
     "--print",
@@ -415,7 +415,23 @@ async function processLanguage(params: {
     )
   );
 
-  const prompt = buildVideoPrompt({ type, date, lang, workdir, reportFile });
+  const imagesManifestFile = resolve(workdir, "source-images/manifest.json");
+  try {
+    const manifest = await prefetchReportImages({
+      report,
+      outputDir: resolve(workdir, "source-images"),
+      logger: log,
+    });
+    log(
+      `${type} ${date} ${lang}: prefetched ${manifest.images.length} images (${manifest.skipped.length} skipped)`
+    );
+  } catch (err) {
+    log(`${type} ${date} ${lang}: image prefetch failed: ${errorMessage(err)}`);
+    mkdirSync(resolve(workdir, "source-images"), { recursive: true });
+    writeFileSync(imagesManifestFile, JSON.stringify({ images: [], skipped: [] }, null, 2));
+  }
+
+  const prompt = buildVideoPrompt({ type, date, lang, workdir, reportFile, imagesManifestFile });
   writeFileSync(resolve(workdir, "prompt.txt"), prompt);
   const piLog = resolve(workdir, "pi.log");
   writeFileSync(piLog, "");
@@ -435,6 +451,18 @@ async function processLanguage(params: {
     const videoFile = resolve(outDir, "video.mp4");
     const posterFile = resolve(outDir, "video.cover.jpg");
     const captionsFile = resolve(outDir, "video.vtt");
+    if (!existsSync(videoFile) || statSync(videoFile).size === 0) {
+      throw new Error(`missing render output: ${videoFile}`);
+    }
+    if (!existsSync(posterFile) || statSync(posterFile).size === 0) {
+      const frame = await runCapture(
+        ["ffmpeg", "-y", "-ss", "1", "-i", videoFile, "-frames:v", "1", "-q:v", "2", posterFile],
+        120000
+      );
+      if (frame.code !== 0) {
+        throw new Error(`could not generate fallback poster: ${frame.stderr.slice(0, 200)}`);
+      }
+    }
     for (const file of [videoFile, posterFile, captionsFile]) {
       if (!existsSync(file) || statSync(file).size === 0) {
         throw new Error(`missing render output: ${file}`);
@@ -489,7 +517,7 @@ async function runReport(
   date: string,
   langs: VideoLang[],
   opts: {
-    force: boolean;
+      force: boolean;
     keep: boolean;
     waitSeconds: number;
     timeoutMs: number;

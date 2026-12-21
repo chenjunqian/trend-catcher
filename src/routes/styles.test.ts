@@ -51,4 +51,9 @@ describe("kami style tokens", () => {
     expect(KAMI_TOKENS).toContain(".tag--video");
     expect(KAMI_TOKENS).toContain(".entry-badges");
   });
+
+  it("renders report subtitles at a smaller size", () => {
+    expect(LAYOUT_STYLES).toContain(".report-video-player::cue");
+    expect(LAYOUT_STYLES).toContain("font-size: 0.8em");
+  });
 });

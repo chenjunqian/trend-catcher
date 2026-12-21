@@ -182,42 +182,61 @@ export function parseCliArgs(argv: string[]): CliOptions {
   return opts;
 }
 
-export function buildVideoPrompt(params: {
+export interface BuildVideoPromptParams {
   type: "daily" | "weekly";
   date: string;
   lang: "zh" | "en";
   workdir: string;
   reportFile: string;
-}): string {
+  imagesManifestFile?: string;
+}
+
+export function narratorVoice(lang: "zh" | "en"): string {
+  return lang === "zh" ? "female-shaonv" : "English_Graceful_Lady";
+}
+
+export function buildVideoPrompt(params: BuildVideoPromptParams): string {
+  return buildHyperframesVideoPrompt(params);
+}
+
+function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
   const { type, date, lang, workdir, reportFile } = params;
   const languageName = lang === "zh" ? "中文（普通话）" : "English";
   const videoProject = `${workdir}/video`;
   const outDir = `${workdir}/out`;
+  const imagesManifestFile = params.imagesManifestFile ?? `${workdir}/source-images/manifest.json`;
   const duration = type === "daily" ? "60-90 秒" : "90-120 秒";
-  const voice = lang === "zh" ? "presenter_female" : "presenter_male";
+  const voice = narratorVoice(lang);
   const langBoost = lang === "zh" ? "Chinese" : "English";
-  const scenes = type === "daily" ? "3-4 个 scene" : "4-6 个 scene";
-  const title = type === "daily" ? `Trend Catcher 日报 ${date}` : `Trend Catcher 周报 ${date}`;
+  const scenes = type === "daily" ? "3-4 个场景" : "4-6 个场景";
+  const fontHint =
+    lang === "zh"
+      ? "中文使用本机已安装的 Noto Sans CJK SC：在样式中声明 '@font-face { font-family: 'Noto Sans CJK SC'; src: local('Noto Sans CJK SC'); }'（本地渲染可接受 font_face_local_only 警告），不要引用远程字体。"
+      : "英文优先使用 HyperFrames 内置字体；不要引用远程字体。";
 
-  return `/skill:explainroo 为 Trend Catcher 的${type === "daily" ? "日报" : "周报"} ${date} 生成一条 ${lang} 视频。只负责在指定工作目录内制作并渲染视频；不要上传 R2，不要调用 /internal/media/callback，不要修改 ${workdir} 以外的任何文件，不要执行 git 命令。
+  return `/skill:hyperframes 为 Trend Catcher 的${type === "daily" ? "日报" : "周报"} ${date} 生成一条 ${lang} 视频。只负责在指定工作目录内制作并渲染视频；不要上传 R2，不要调用 /internal/media/callback，不要修改 ${workdir} 以外的任何文件，不要执行 git 命令。
 
 输入文件：${reportFile}（JSON，包含 summary.full_report_en、summary.full_report_zh、summary.site_summaries）
+图片清单：${imagesManifestFile}（可能不存在或无图片；若存在，images[].path 是已下载到本地的真实项目/文章图片，含 title、sourcePage、sourceUrl）
 工作目录：${workdir}
 视频项目目录：${videoProject}
 最终输出目录：${outDir}（必须产出 video.mp4、video.vtt、video.cover.jpg）
 
 硬性要求：
-1. 语言：${languageName}；explainroo 项目使用 language=${lang}。
-2. 规格：16:9 且 1280x720（1K），水印关闭。创建项目用：
-   cd ${workdir} && npx --yes explainroo init video --theme editorial --size 1280x720 --language ${lang} --title "${title}"
-   确保 video.json 里 "watermark": false（可用 npx --yes explainroo set video watermark false），并设置 "targetSeconds"（目标时长 ${duration}）。渲染时不要传 --size 或 --no-watermark，使用 --out ${outDir}/video.mp4 强制输出路径。
-3. 内容：只能使用 ${reportFile} 中的事实、数字、项目名与链接，严禁编造。面向独立开发者，突出当日/当周最值得关注的产品、开源项目与搜索趋势。画面文字用 ${languageName}，结构建议 ${scenes}。
-4. 配音：必须按 explainroo SKILL.md 的 "Narration with MiniMax TTS" 章节，使用项目 skill .agents/skills/minimax-media/scripts/mmx_tts.py（环境变量 MINIMAX_API_KEY 已配置）生成录音，不要使用 Kokoro、ElevenLabs、Cartesia 或 explainroo 自带付费 voice。
-   - 每个 scene 生成一个音频：${videoProject}/assets/narration/<scene-id>.mp3，然后在 video.json 设置：
-     "voice": { "provider": "recording", "src": "assets/narration/" }
-   - 生成前可先用 mmx_tts.py --dry-run 查看字符数与估算费用；建议参数：--voice ${voice} --lang ${langBoost} --normalize basic --format mp3（模型 speech-2.8-hd）。
-   - script.md 只保留 explainroo 的口播文本；发送给 mmx_tts.py 的文本去掉 [#marker]、[pause]，{shown|spoken} 只取 spoken 部分；需要停顿时在 TTS 输入里用 <#0.4#>，不要依赖 explainroo 的 [pause] 给 recording 加静音。
-5. 画面：只用代码绘图、文本、形状、图标和简单图表；本次不要生成图片，不要调用 explainroo image 或 mmx_image.py。
-6. 流程：完整遵循 explainroo skill：voice → check（修复所有 error 和 warning）→ still / sheet 并用 read 工具查看图片、至少检查一轮画面与排版 → render --out ${outDir}/video.mp4 → verify。最终 verify 必须是 passed 或 passed with warnings。
-7. 完成后确认 ${outDir}/video.mp4、${outDir}/video.vtt、${outDir}/video.cover.jpg 存在且非空。最后只输出一行 JSON：{"ok":true,"video":"${outDir}/video.mp4","poster":"${outDir}/video.cover.jpg","captions":"${outDir}/video.vtt","durationSeconds":N}`;
+1. 工具与自动化：先运行 'npx --yes hyperframes telemetry disable'。完整按 hyperframes skill 的合同与工作流执行，但全程无人值守：不要询问用户、不要选择 storyline、不要打开或等待 preview、不要运行 preview --background、不要执行 npx hyperframes events、不要 auth login / share / publish / cloud，不要调用任何付费 HeyGen / Pro / 第三方媒体服务，不生成或添加音乐和音效。只使用本地渲染。
+2. 语言：${languageName}；所有旁白与画面文字用 ${languageName}。
+3. 规格：16:9 且精确 1280x720、30fps。HyperFrames 项目（index.html 和各 scene root）必须设置 data-width="1280" data-height="720"；目标时长 ${duration}。可用 'npx --yes hyperframes init video --skip-skills --skill=hyperframes --non-interactive' 初始化，然后按 1280x720 调整所有 composition 尺寸；渲染时不要传 --resolution（否则会被放大）。
+4. 内容：只能使用 ${reportFile} 中的事实、数字、项目名与链接，严禁编造。面向独立开发者，突出当日/当周最值得关注的产品、开源项目与搜索趋势；结构建议 ${scenes}，不要做成纯文字幻灯片。
+5. 配音：使用项目 skill .agents/skills/minimax-media/scripts/mmx_tts.py（环境变量 MINIMAX_API_KEY 已配置），模型 speech-2.8-hd，要求甜美/清亮女声：--voice ${voice} --lang ${langBoost} --normalize basic --format mp3 --subtitle；不要使用 Kokoro、ElevenLabs、Cartesia、HeyGen 语音或 hyperframes tts / media-use generate。
+   - 每个 scene 生成一个音频到 ${videoProject}/assets/narration/<scene-id>.mp3，并用 --subtitle 同时得到 <scene-id>.subtitles.json 的时间戳；发送给 mmx_tts.py 的文本只保留口播文本，需要停顿时用 <#0.4#>。
+   - 生成前可先 --dry-run 估算费用；音频必须放在项目 assets/ 内并作为 <audio> clip 接入时间轴，每个 <audio> 必须有 id。
+6. 画面与图片：优先使用图片清单中的真实图片（最多选 4 张，给视频重点讲述的项目/内容配图）。把选中的本地图片复制到 ${videoProject}/assets/images/，在 HTML 中用相对路径 'assets/images/...' 引用；禁止在 composition 里使用 http(s) 图片地址或任何运行时网络请求。图片卡片旁标注项目名/来源域名，保持 16:9 版式和可读性，不拉伸、不遮挡。
+   - 如果某个重点内容缺少可用图片，或清单为空/下载失败：用代码生成 3D 模型或程序化图形/动画作为替代（例如 CSS 3D、Canvas/WebGL、Three.js 等本地确定性绘制，按 hyperframes 的 hf-seek 协议或 GSAP 时间轴从时间推导画面），不要退回纯文字堆叠；禁止 AI 生图、mmx_image.py 或任何远程素材服务；除 HyperFrames 内置或自动本地化的 GSAP 等库外，不要加载其他远程脚本/字体/模型。
+   - 字体：${fontHint}
+   - 画面文字字号克制：正文/标签约 22-32px、标题约 48-72px（按 1280x720）；不要烧录字幕，字幕由站点读取 VTT 显示。
+7. 字幕与封面：
+   - 用各 scene 的 MiniMax subtitles.json 按 scene 时间轴的累计偏移合并生成合法的 ${outDir}/video.vtt（WEBVTT，分句清晰）；如时间戳不可用，可改用本地 'npx --yes hyperframes transcribe'（不要用 heygen 引擎）导出 VTT。
+   - 用 'npx --yes hyperframes snapshot' 在标题/主画面处截取一帧，再用 ffmpeg 转成 ${outDir}/video.cover.jpg（非空）。
+8. 流程：遵循 hyperframes skill：编写 index.html + compositions/*.html + assets/ → 'npx --yes hyperframes check --json' 修复所有 error 并权衡 warning → 'npx --yes hyperframes snapshot --review' 并用 read 工具查看图片，至少检查一轮画面/排版/图片清晰度 → 'npx --yes hyperframes render ${videoProject} --output ${outDir}/video.mp4'。渲染后用 ffprobe 确认宽高为 1280x720，确认 ${outDir}/video.vtt 与 ${outDir}/video.cover.jpg 存在且非空；可运行 'npx --yes hyperframes audio ${outDir}/video.mp4 --json' 确认有旁白声音。
+9. 完成标准：${outDir}/video.mp4、${outDir}/video.vtt、${outDir}/video.cover.jpg 都存在且非空，check 无 error。最后只输出一行 JSON：{"ok":true,"video":"${outDir}/video.mp4","poster":"${outDir}/video.cover.jpg","captions":"${outDir}/video.vtt","durationSeconds":N}`;
 }

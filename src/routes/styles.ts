@@ -250,6 +250,11 @@ main { max-width: 1120px; margin: 0 auto; padding: 48px 32px 72px; }
   background: var(--warm-sand);
   border-radius: 8px;
 }
+.report-video-player::cue {
+  font-size: 0.8em;
+  line-height: 1.35;
+  background: rgba(20, 18, 15, 0.62);
+}
 
 .section-title {
   font-family: var(--serif);
