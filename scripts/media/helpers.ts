@@ -1,7 +1,11 @@
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+
 export const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 export interface CliOptions {
   once: boolean;
+  scheduled: boolean;
   help: boolean;
   type: "daily" | "weekly";
   date?: string;
@@ -47,17 +51,15 @@ export function formatLogLine(message: string, nowMs: number): string {
   return `[${formatCstTimestamp(nowMs)}] ${message}`;
 }
 
-export function getNextScheduledRunMs(nowMs: number, hour = 8, minute = 15): number {
-  const p = toCstParts(nowMs);
-  let target = Date.UTC(p.year, p.month - 1, p.day, hour - 8, minute, 0);
-  if (target <= nowMs) target += 24 * 60 * 60 * 1000;
-  return target;
-}
-
 export function getOffPeakDeadlineMs(nowMs: number, hour = 8, minute = 52): number | null {
   const p = toCstParts(nowMs);
   if (p.dayOfWeek === 0 || p.dayOfWeek === 6) return null;
   return Date.UTC(p.year, p.month - 1, p.day, hour - 8, minute, 0);
+}
+
+export function getScheduledRunDeadlineMs(nowMs: number, hour = 8, minute = 52): number | null {
+  const deadlineMs = getOffPeakDeadlineMs(nowMs, hour, minute);
+  return deadlineMs !== null && deadlineMs > nowMs ? deadlineMs : null;
 }
 
 export function isDeepSeekPeak(nowMs: number): boolean {
@@ -139,6 +141,7 @@ export function extractShellExport(content: string, name: string): string | null
 export function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     once: false,
+    scheduled: false,
     help: false,
     type: "daily",
     lang: "all",
@@ -151,6 +154,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--once") opts.once = true;
+    else if (arg === "--scheduled") opts.scheduled = true;
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--force") opts.force = true;
     else if (arg === "--keep") opts.keep = true;
@@ -199,6 +203,51 @@ export function buildVideoPrompt(params: BuildVideoPromptParams): string {
   return buildHyperframesVideoPrompt(params);
 }
 
+export function buildDshArgs(prompt: string, patchFiles: string[]): string[] {
+  return [
+    "--profile",
+    "headless",
+    ...patchFiles.flatMap((patchFile) => ["--patch", patchFile]),
+    "--permission-mode",
+    "danger-full-access",
+    "--approval-policy",
+    "never",
+    prompt,
+  ];
+}
+
+export function resolveDshProfilePatchPath(
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = homedir()
+): string {
+  const dshHome = env.DSH_HOME || resolve(homeDir, ".dsh");
+  const profile = env.DSH_PROFILE || "web";
+  return resolve(dshHome, "profiles", profile, "cordis.patch.yml");
+}
+
+export interface RetryOptions {
+  attempts?: number;
+  delayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export async function withRetry<T>(
+  operation: (attempt: number) => Promise<T>,
+  isSuccess: (result: T) => boolean,
+  options: RetryOptions = {}
+): Promise<T> {
+  const attempts = Math.max(1, options.attempts ?? 3);
+  const delayMs = Math.max(0, options.delayMs ?? 2000);
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let result!: T;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    result = await operation(attempt);
+    if (isSuccess(result) || attempt === attempts) return result;
+    await sleep(delayMs * attempt);
+  }
+  return result;
+}
+
 function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
   const { type, date, lang, workdir, reportFile } = params;
   const languageName = lang === "zh" ? "中文（普通话）" : "English";
@@ -214,7 +263,7 @@ function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
       ? "中文使用本机已安装的 Noto Sans CJK SC：在样式中声明 '@font-face { font-family: 'Noto Sans CJK SC'; src: local('Noto Sans CJK SC'); }'（本地渲染可接受 font_face_local_only 警告），不要引用远程字体。"
       : "英文优先使用 HyperFrames 内置字体；不要引用远程字体。";
 
-  return `/skill:hyperframes 为 Trend Catcher 的${type === "daily" ? "日报" : "周报"} ${date} 生成一条 ${lang} 视频。只负责在指定工作目录内制作并渲染视频；不要上传 R2，不要调用 /internal/media/callback，不要修改 ${workdir} 以外的任何文件，不要执行 git 命令。
+  return `/hyperframes 为 Trend Catcher 的${type === "daily" ? "日报" : "周报"} ${date} 生成一条 ${lang} 视频。只负责在指定工作目录内制作并渲染视频；不要上传 R2，不要调用 /internal/media/callback，不要修改 ${workdir} 以外的任何文件，不要执行 git 命令。
 
 输入文件：${reportFile}（JSON，包含 summary.full_report_en、summary.full_report_zh、summary.site_summaries）
 图片清单：${imagesManifestFile}（可能不存在或无图片；若存在，images[].path 是已下载到本地的真实项目/文章图片，含 title、sourcePage、sourceUrl）
@@ -237,6 +286,6 @@ function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
 7. 字幕与封面：
    - 用各 scene 的 MiniMax subtitles.json 按 scene 时间轴的累计偏移合并生成合法的 ${outDir}/video.vtt（WEBVTT，分句清晰）；如时间戳不可用，可改用本地 'npx --yes hyperframes transcribe'（不要用 heygen 引擎）导出 VTT。
    - 用 'npx --yes hyperframes snapshot' 在标题/主画面处截取一帧，再用 ffmpeg 转成 ${outDir}/video.cover.jpg（非空）。
-8. 流程：遵循 hyperframes skill：编写 index.html + compositions/*.html + assets/ → 'npx --yes hyperframes check --json' 修复所有 error 并权衡 warning → 'npx --yes hyperframes snapshot --review' 并用 read 工具查看图片，至少检查一轮画面/排版/图片清晰度 → 'npx --yes hyperframes render ${videoProject} --output ${outDir}/video.mp4'。渲染后用 ffprobe 确认宽高为 1280x720，确认 ${outDir}/video.vtt 与 ${outDir}/video.cover.jpg 存在且非空；可运行 'npx --yes hyperframes audio ${outDir}/video.mp4 --json' 确认有旁白声音。
+8. 流程：遵循 hyperframes skill：编写 index.html + compositions/*.html + assets/ → 'npx --yes hyperframes check --json' 修复所有 error 并权衡 warning → 'npx --yes hyperframes snapshot --review' 并用 read_image 工具查看图片，至少检查一轮画面/排版/图片清晰度 → 'npx --yes hyperframes render ${videoProject} --output ${outDir}/video.mp4'。渲染后用 ffprobe 确认宽高为 1280x720，确认 ${outDir}/video.vtt 与 ${outDir}/video.cover.jpg 存在且非空；可运行 'npx --yes hyperframes audio ${outDir}/video.mp4 --json' 确认有旁白声音。
 9. 完成标准：${outDir}/video.mp4、${outDir}/video.vtt、${outDir}/video.cover.jpg 都存在且非空，check 无 error。最后只输出一行 JSON：{"ok":true,"video":"${outDir}/video.mp4","poster":"${outDir}/video.cover.jpg","captions":"${outDir}/video.vtt","durationSeconds":N}`;
 }

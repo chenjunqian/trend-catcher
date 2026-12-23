@@ -4,8 +4,8 @@ import {
   formatCstDate,
   formatCstTimestamp,
   formatLogLine,
-  getNextScheduledRunMs,
   getOffPeakDeadlineMs,
+  getScheduledRunDeadlineMs,
   isDeepSeekPeak,
   getCstWeekStartMonday,
   getLatestWeeklyWeekStart,
@@ -15,6 +15,9 @@ import {
   extractShellExport,
   parseCliArgs,
   buildVideoPrompt,
+  buildDshArgs,
+  resolveDshProfilePatchPath,
+  withRetry,
   narratorVoice,
 } from "./helpers";
 
@@ -31,20 +34,17 @@ describe("CST date helpers", () => {
     expect(formatLogLine("hello", ms)).toBe("[2026-12-21 07:30:00 CST] hello");
   });
 
-  it("schedules the next 08:15 CST run later the same day", () => {
-    const now = utc(2026, 12, 21, 0, 0);
-    expect(getNextScheduledRunMs(now)).toBe(utc(2026, 12, 21, 0, 15));
-  });
-
-  it("rolls the next run to tomorrow when 08:15 CST has passed", () => {
-    const now = utc(2026, 12, 21, 0, 15);
-    expect(getNextScheduledRunMs(now)).toBe(utc(2026, 12, 22, 0, 15));
-  });
-
   it("computes the off-peak deadline only on weekdays", () => {
     expect(getOffPeakDeadlineMs(utc(2026, 12, 21, 0, 0))).toBe(utc(2026, 12, 21, 0, 52));
     expect(getOffPeakDeadlineMs(utc(2026, 12, 20, 0, 0))).toBeNull();
     expect(getOffPeakDeadlineMs(utc(2026, 12, 19, 0, 0))).toBeNull();
+  });
+
+  it("drops a deadline that has already passed for a late scheduled run", () => {
+    expect(getScheduledRunDeadlineMs(utc(2026, 12, 21, 0, 15))).toBe(utc(2026, 12, 21, 0, 52));
+    expect(getScheduledRunDeadlineMs(utc(2026, 12, 21, 0, 52))).toBeNull();
+    expect(getScheduledRunDeadlineMs(utc(2026, 12, 21, 1, 10))).toBeNull();
+    expect(getScheduledRunDeadlineMs(utc(2026, 12, 20, 0, 15))).toBeNull();
   });
 
   it("detects DeepSeek peak windows in Beijing time", () => {
@@ -108,9 +108,10 @@ describe("env parsing", () => {
 });
 
 describe("parseCliArgs", () => {
-  it("defaults to scheduler mode with daily, all languages and hyperframes", () => {
+  it("defaults to no run with daily, all languages and hyperframes", () => {
     expect(parseCliArgs([])).toEqual({
       once: false,
+      scheduled: false,
       help: false,
       type: "daily",
       lang: "all",
@@ -118,6 +119,13 @@ describe("parseCliArgs", () => {
       keep: false,
       waitSeconds: 900,
       timeoutMs: 20 * 60 * 1000,
+    });
+  });
+
+  it("parses scheduled mode", () => {
+    expect(parseCliArgs(["--scheduled"])).toMatchObject({
+      once: false,
+      scheduled: true,
     });
   });
 
@@ -171,11 +179,12 @@ describe("buildVideoPrompt", () => {
   });
 
   it("defaults to a HyperFrames composition with smaller captions and MiniMax TTS", () => {
-    expect(prompt.startsWith("/skill:hyperframes ")).toBe(true);
+    expect(prompt.startsWith("/hyperframes ")).toBe(true);
     expect(prompt).toContain("2026-12-20");
     expect(prompt).toContain("1280");
     expect(prompt).toContain("720");
     expect(prompt).toContain("hyperframes render");
+    expect(prompt).toContain("read_image");
     expect(prompt).toContain("mmx_tts.py");
     expect(prompt).toContain("--voice female-shaonv");
     expect(prompt).toContain("--subtitle");
@@ -199,5 +208,90 @@ describe("buildVideoPrompt", () => {
     expect(enPrompt).toContain("English");
     expect(enPrompt).toContain("--voice English_Graceful_Lady --lang English");
     expect(enPrompt).toContain("90-120 秒");
+  });
+});
+
+describe("buildDshArgs", () => {
+  it("runs DSH headless unattended with the media and active profile overlays", () => {
+    expect(
+      buildDshArgs("render the video", [
+        "/repo/scripts/media/dsh-media.patch.yml",
+        "/home/me/.dsh/profiles/web/cordis.patch.yml",
+      ])
+    ).toEqual([
+      "--profile",
+      "headless",
+      "--patch",
+      "/repo/scripts/media/dsh-media.patch.yml",
+      "--patch",
+      "/home/me/.dsh/profiles/web/cordis.patch.yml",
+      "--permission-mode",
+      "danger-full-access",
+      "--approval-policy",
+      "never",
+      "render the video",
+    ]);
+  });
+});
+
+describe("resolveDshProfilePatchPath", () => {
+  it("uses the active DSH home and profile", () => {
+    expect(
+      resolveDshProfilePatchPath(
+        { DSH_HOME: "/tmp/dsh-home", DSH_PROFILE: "web" },
+        "/home/me"
+      )
+    ).toBe("/tmp/dsh-home/profiles/web/cordis.patch.yml");
+  });
+
+  it("falls back to the web profile under the default DSH home", () => {
+    expect(resolveDshProfilePatchPath({}, "/home/me")).toBe(
+      "/home/me/.dsh/profiles/web/cordis.patch.yml"
+    );
+  });
+});
+
+describe("withRetry", () => {
+  it("returns on first success without sleeping", async () => {
+    const delays: number[] = [];
+    const result = await withRetry(
+      async () => "ok",
+      (value) => value === "ok",
+      { sleep: async (ms) => { delays.push(ms); } }
+    );
+    expect(result).toBe("ok");
+    expect(delays).toEqual([]);
+  });
+
+  it("retries failed attempts with increasing delays", async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const result = await withRetry(
+      async () => ++calls,
+      (value) => value === 3,
+      {
+        attempts: 3,
+        delayMs: 100,
+        sleep: async (ms) => { delays.push(ms); },
+      }
+    );
+    expect(result).toBe(3);
+    expect(delays).toEqual([100, 200]);
+  });
+
+  it("returns the last failed result after attempts run out", async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const result = await withRetry(
+      async () => ++calls,
+      () => false,
+      {
+        attempts: 2,
+        delayMs: 50,
+        sleep: async (ms) => { delays.push(ms); },
+      }
+    );
+    expect(result).toBe(2);
+    expect(delays).toEqual([50]);
   });
 });

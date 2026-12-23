@@ -15,7 +15,7 @@
     "test:watch": "vitest",
     "build": "cf build",
     "cf-typegen": "cf workers types",
-    "media:schedule": "bun scripts/media/generate-report-video.ts",
+    "media:scheduled": "bun scripts/media/generate-report-video.ts --scheduled",
     "media:once": "bun scripts/media/generate-report-video.ts --once"
   },
   "dependencies": {
