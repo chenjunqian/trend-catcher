@@ -1,11 +1,7 @@
-import { homedir } from "node:os";
-import { resolve } from "node:path";
-
 export const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 export interface CliOptions {
   once: boolean;
-  scheduled: boolean;
   help: boolean;
   type: "daily" | "weekly";
   date?: string;
@@ -89,15 +85,17 @@ export function formatLogLine(message: string, nowMs: number): string {
   return `[${formatCstTimestamp(nowMs)}] ${message}`;
 }
 
+export function getNextScheduledRunMs(nowMs: number, hour = 8, minute = 15): number {
+  const p = toCstParts(nowMs);
+  let target = Date.UTC(p.year, p.month - 1, p.day, hour - 8, minute, 0);
+  if (target <= nowMs) target += 24 * 60 * 60 * 1000;
+  return target;
+}
+
 export function getOffPeakDeadlineMs(nowMs: number, hour = 8, minute = 52): number | null {
   const p = toCstParts(nowMs);
   if (p.dayOfWeek === 0 || p.dayOfWeek === 6) return null;
   return Date.UTC(p.year, p.month - 1, p.day, hour - 8, minute, 0);
-}
-
-export function getScheduledRunDeadlineMs(nowMs: number, hour = 8, minute = 52): number | null {
-  const deadlineMs = getOffPeakDeadlineMs(nowMs, hour, minute);
-  return deadlineMs !== null && deadlineMs > nowMs ? deadlineMs : null;
 }
 
 export function isDeepSeekPeak(nowMs: number): boolean {
@@ -588,7 +586,6 @@ export function extractShellExport(content: string, name: string): string | null
 export function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     once: false,
-    scheduled: false,
     help: false,
     type: "daily",
     lang: "all",
@@ -601,7 +598,6 @@ export function parseCliArgs(argv: string[]): CliOptions {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--once") opts.once = true;
-    else if (arg === "--scheduled") opts.scheduled = true;
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--force") opts.force = true;
     else if (arg === "--keep") opts.keep = true;
@@ -649,28 +645,6 @@ export function buildVideoPrompt(params: BuildVideoPromptParams): string {
   return buildHyperframesVideoPrompt(params);
 }
 
-export function buildDshArgs(prompt: string, patchFiles: string[]): string[] {
-  return [
-    "--profile",
-    "headless",
-    ...patchFiles.flatMap((patchFile) => ["--patch", patchFile]),
-    "--permission-mode",
-    "danger-full-access",
-    "--approval-policy",
-    "never",
-    prompt,
-  ];
-}
-
-export function resolveDshProfilePatchPath(
-  env: Record<string, string | undefined> = process.env,
-  homeDir: string = homedir()
-): string {
-  const dshHome = env.DSH_HOME || resolve(homeDir, ".dsh");
-  const profile = env.DSH_PROFILE || "web";
-  return resolve(dshHome, "profiles", profile, "cordis.patch.yml");
-}
-
 export interface RetryOptions {
   attempts?: number;
   delayMs?: number;
@@ -705,7 +679,7 @@ function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
   const fontHint =
     "英文与数字优先使用 HyperFrames 内置字体；如必须显示中文项目名，可声明本机已安装的 '@font-face { font-family: 'Noto Sans CJK SC'; src: local('Noto Sans CJK SC'); }'（本地渲染可接受 font_face_local_only 警告）；不要引用远程字体。";
 
-  return `/hyperframes 为 Trend Catcher 的${type === "daily" ? "日报" : "周报"} ${date} 制作一条中英文共用的视频画面。只负责在指定工作目录内制作 HyperFrames 项目并写出配音文稿；不要生成任何音频，不要渲染视频，不要上传 R2，不要调用 /internal/media/callback，不要修改 ${workdir} 以外的任何文件，不要执行 git 命令。
+  return `/skill:hyperframes 为 Trend Catcher 的${type === "daily" ? "日报" : "周报"} ${date} 制作一条中英文共用的视频画面。只负责在指定工作目录内制作 HyperFrames 项目并写出配音文稿；不要生成任何音频，不要渲染视频，不要上传 R2，不要调用 /internal/media/callback，不要修改 ${workdir} 以外的任何文件，不要执行 git 命令。
 
 输入文件：${reportFile}（JSON，包含 summary.full_report_en、summary.full_report_zh、summary.site_summaries）
 图片清单：${imagesManifestFile}（可能不存在或无图片；若存在，images[].path 是已下载到本地的真实项目/文章图片，含 title、sourcePage、sourceUrl）
@@ -725,6 +699,7 @@ function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
 6. 配音文稿 ${narrationFile}：JSON，格式 {"scenes":[{"id":"intro","duration":15,"zh":"...","en":"..."},...]}。id 使用简短的英文小写名称（如 intro、security），并与 index.html 的 scene host 保持一致。每个 scene 的 zh/en 必须一一对应、内容相同、事实/数字/顺序一致、长度相近；zh 用自然普通话，en 用自然英文；不要使用 <#0.4#> 之类的停顿标记，用标点表达停顿。duration 为计划秒数（数字），按 zh 约 4.2 字/秒、en 约 2.6 词/秒估算，取两者较大值加约 0.6 秒；所有 scene 的 duration 之和对齐目标总时长 ${targetDuration}。每个 scene 的口播控制在约 15-25 秒（日报 3-4 个场景）或约 20-30 秒（周报 4-6 个场景）。
 7. 画面与图片：优先使用图片清单中的真实图片（最多选 4 张，给视频重点讲述的项目/内容配图）。把选中的本地图片复制到 ${videoProject}/assets/images/，在 HTML 中用相对路径 'assets/images/...' 引用；禁止在 composition 里使用 http(s) 图片地址或任何运行时网络请求。图片卡片旁标注项目名/来源域名，保持 16:9 版式和可读性，不拉伸、不遮挡。
    - 如果某个重点内容缺少可用图片，或清单为空/下载失败：用代码生成 3D 模型或程序化图形/动画作为替代（例如 CSS 3D、Canvas/WebGL、Three.js 等本地确定性绘制，按 hyperframes 的 hf-seek 协议或 GSAP 时间轴从时间推导画面），不要退回纯文字堆叠；禁止 AI 生图、mmx_image.py 或任何远程素材服务；除 HyperFrames 内置或自动本地化的 GSAP 等库外，不要加载其他远程脚本/字体/模型。
+   - 图片规则：凡是视频需要新生成的图片（插画、图标、背景、封面图、程序化纹理等），一律用代码生成图片（SVG、Canvas、CSS、Three.js/WebGL 或本地脚本用代码绘制并导出到 ${videoProject}/assets/images/）；禁止使用 AI 生图、mmx_image.py、图片搜索或任何远程素材服务。
    - 字体：${fontHint}
    - 画面文字字号克制：正文/标签约 22-32px、标题约 48-72px（按 1280x720）；不要烧录字幕。
 8. 流程：遵循 hyperframes skill：编写 index.html + compositions/*.html + assets/ → 写出 ${narrationFile} → 'npx --yes hyperframes check --json' 修复所有 error 并权衡 warning → 'npx --yes hyperframes snapshot --review' 并用 read_image 工具查看图片，至少检查一轮画面/排版/图片清晰度。不要运行 render，不要运行 npx hyperframes tts / transcribe，不要生成 VTT 或封面。

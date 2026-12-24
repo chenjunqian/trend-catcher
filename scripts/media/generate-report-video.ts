@@ -5,23 +5,23 @@ import "../proxy";
 import { dirname, resolve } from "node:path";
 import {
   applySceneTimelineToIndexHtml,
-  buildDshArgs,
   buildFfmpegMuxArgs,
   buildVideoPrompt,
   buildWebVtt,
   computeSceneTimings,
   extractShellExport,
   formatCstDate,
+  formatCstTimestamp,
   formatLogLine,
   getCstWeekStartMonday,
-  getScheduledRunDeadlineMs,
+  getNextScheduledRunMs,
+  getOffPeakDeadlineMs,
   isDeepSeekPeak,
   mediaKeys,
   parseNarrationPlan,
   parseCliArgs,
   pickLatestReportDate,
   parseDotEnv,
-  resolveDshProfilePatchPath,
   toCstParts,
   withRetry,
 } from "./helpers";
@@ -33,8 +33,8 @@ import type { NarrationClip } from "./tts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const WORK_ROOT = resolve(ROOT, "tmp/media");
-const DSH_MEDIA_PATCH = resolve(ROOT, "scripts/media/dsh-media.patch.yml");
 const DAILY_WEEKDAY_DEADLINE = { hour: 8, minute: 52 };
+const SCHEDULE = { hour: 8, minute: 15 };
 const DEFAULT_WAIT_SECONDS = 900;
 const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 
@@ -191,22 +191,40 @@ async function waitForReport(
   }
 }
 
-async function runDsh(
+function buildPiArgs(prompt: string): string[] {
+  const provider = process.env.PI_PROVIDER || "deepseek";
+  const model = process.env.PI_MODEL || "deepseek-flash";
+  const thinking = process.env.PI_THINKING || "medium";
+  const skillNames = ["hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use", "minimax-media"];
+  const skills = skillNames.map((name) => resolve(ROOT, `.agents/skills/${name}`));
+
+  const args = [
+    "--print",
+    "--approve",
+    "--no-context-files",
+    "--provider",
+    provider,
+    "--model",
+    model,
+    "--thinking",
+    thinking,
+    "--tools",
+    "read,bash,edit,write,grep,find,ls",
+  ];
+  for (const skill of skills) args.push("--skill", skill);
+  args.push(prompt);
+  return args;
+}
+
+async function runPi(
   prompt: string,
   logFile: string,
   timeoutMs: number
 ): Promise<{ code: number; timedOut: boolean }> {
-  const dshBin = process.env.DSH_BIN || "dsh";
+  const piBin = process.env.PI_BIN || "pi";
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-  const profilePatch = resolveDshProfilePatchPath();
-  const patchFiles = [DSH_MEDIA_PATCH];
-  const hasProfilePatch = existsSync(profilePatch);
-  if (hasProfilePatch) patchFiles.push(profilePatch);
-  log(
-    `${hasProfilePatch ? "using" : "missing"} DSH profile patch: ${profilePatch}`
-  );
   const proc = Bun.spawn(
-    ["timeout", "-k", "10s", `${seconds}s`, dshBin, ...buildDshArgs(prompt, patchFiles)],
+    ["timeout", "-k", "10s", `${seconds}s`, piBin, ...buildPiArgs(prompt)],
     {
       cwd: ROOT,
       stdout: "pipe",
@@ -434,17 +452,17 @@ async function processReport(params: {
 
   const prompt = buildVideoPrompt({ type, date, workdir, reportFile, imagesManifestFile });
   writeFileSync(resolve(workdir, "prompt.txt"), prompt);
-  const dshLog = resolve(workdir, "dsh.log");
-  writeFileSync(dshLog, "");
+  const piLog = resolve(workdir, "pi.log");
+  writeFileSync(piLog, "");
 
   log(
-    `${type} ${date}: starting shared dsh in ${workdir} (timeout ${Math.round(timeoutMs / 60000)} min, peak=${isDeepSeekPeak(Date.now())})`
+    `${type} ${date}: starting shared pi in ${workdir} (timeout ${Math.round(timeoutMs / 60000)} min, peak=${isDeepSeekPeak(Date.now())})`
   );
 
   try {
-    const { code, timedOut } = await runDsh(prompt, dshLog, timeoutMs);
+    const { code, timedOut } = await runPi(prompt, piLog, timeoutMs);
     if (code !== 0 || timedOut) {
-      throw new Error(`dsh exited with code ${code}${timedOut ? " (timeout)" : ""}; see ${dshLog}`);
+      throw new Error(`pi exited with code ${code}${timedOut ? " (timeout)" : ""}; see ${piLog}`);
     }
 
     const narrationFile = resolve(workdir, "narration.json");
@@ -703,17 +721,15 @@ async function runReport(
 
 function printHelp(): void {
   console.log(`Usage:
+  bun scripts/media/generate-report-video.ts
+      Scheduler mode: runs every day at 08:15 Asia/Shanghai (daily report).
+      On Sundays it also runs the weekly report (week ending that day).
+
   bun scripts/media/generate-report-video.ts --once [options]
       Run one job immediately.
 
-  bun scripts/media/generate-report-video.ts --scheduled
-      Run the scheduled job once for today's Asia/Shanghai date:
-      the daily report video, plus the weekly report video on Sundays.
-      Triggered by the DSH automation task at 08:15 Asia/Shanghai.
-
 Options:
-  --once                     Run one job immediately.
-  --scheduled                Run the scheduled daily/weekly job once.
+  --once                     Run once instead of starting the scheduler.
   --type daily|weekly        Report type for --once (default: daily).
   --date YYYY-MM-DD          Report date; weekly uses the week's Monday date.
                              When omitted, --once picks the latest available
@@ -724,7 +740,7 @@ Options:
   --force                    Regenerate even if media is already ready.
   --keep                     Keep the existing tmp/media work directory.
   --wait-seconds N           Max seconds to wait for the report to be ready (default: 900).
-  --timeout-minutes N        Max minutes for the shared dsh authoring run (default: 20).
+  --timeout-minutes N        Max minutes for the shared pi authoring run (default: 20).
   -h, --help                 Show this help.
 
 Environment:
@@ -740,9 +756,10 @@ Environment:
                              (auto-detects ~/.venvs/kokoro/bin/python when present).
   SITE_URL                   Default: https://trendcatcher.guoshaotech.com
   R2_BUCKET_NAME             Default: trend-catcher-media
-  DSH_BIN                    Default: dsh
-  DSH_PROFILE                Source profile whose cordis.patch.yml supplies model config (default: web)
-  DSH_HOME                   Default: ~/.dsh
+  PI_PROVIDER                Default: deepseek
+  PI_MODEL                   Default: deepseek-flash
+  PI_THINKING                Default: medium
+  PI_BIN                     Default: pi
   CF_BIN                     Default: cf
   MEDIA_LOG_FILE             Default: logs/media.log (relative to project root; gitignored)`);
 }
@@ -772,52 +789,59 @@ async function runOnce(options: CliOptions): Promise<boolean> {
   });
 }
 
-async function runScheduledOnce(): Promise<boolean> {
-  const runNow = Date.now();
-  const date = formatCstDate(runNow);
-  const dayOfWeek = toCstParts(runNow).dayOfWeek;
-  const deadlineMs = getScheduledRunDeadlineMs(
-    runNow,
-    DAILY_WEEKDAY_DEADLINE.hour,
-    DAILY_WEEKDAY_DEADLINE.minute
-  );
+async function runScheduler(): Promise<void> {
   log(`log file: ${getLogFile()}`);
-  log(`scheduled run started for ${date} (peak=${isDeepSeekPeak(runNow)})`);
+  log(
+    `scheduler started: daily at ${String(SCHEDULE.hour).padStart(2, "0")}:${String(SCHEDULE.minute).padStart(2, "0")} CST; Sunday also runs weekly`
+  );
 
-  let allOk = true;
-  try {
-    const ok = await runReport("daily", date, ["zh", "en"], {
-      force: false,
-      keep: false,
-      waitSeconds: DEFAULT_WAIT_SECONDS,
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      deadlineMs,
-    });
-    if (!ok) allOk = false;
-  } catch (err) {
-    log(`daily run ${date} failed: ${errorMessage(err)}`);
-    allOk = false;
-  }
+  while (true) {
+    const now = Date.now();
+    const next = getNextScheduledRunMs(now, SCHEDULE.hour, SCHEDULE.minute);
+    log(`next run: ${formatCstTimestamp(next)} (in ${Math.ceil((next - now) / 60000)} min)`);
 
-  if (dayOfWeek === 0) {
-    const weekStart = getCstWeekStartMonday(runNow);
+    while (Date.now() < next) {
+      await Bun.sleep(Math.min(30000, Math.max(0, next - Date.now())));
+    }
+
+    const runNow = Date.now();
+    const date = formatCstDate(runNow);
+    const dayOfWeek = toCstParts(runNow).dayOfWeek;
+    const deadlineMs = getOffPeakDeadlineMs(
+      runNow,
+      DAILY_WEEKDAY_DEADLINE.hour,
+      DAILY_WEEKDAY_DEADLINE.minute
+    );
+
     try {
-      log(`weekly run started for ${weekStart}`);
-      const ok = await runReport("weekly", weekStart, ["zh", "en"], {
+      log(`daily run started for ${date} (peak=${isDeepSeekPeak(runNow)})`);
+      await runReport("daily", date, ["zh", "en"], {
         force: false,
         keep: false,
         waitSeconds: DEFAULT_WAIT_SECONDS,
         timeoutMs: DEFAULT_TIMEOUT_MS,
-        deadlineMs: null,
+        deadlineMs,
       });
-      if (!ok) allOk = false;
     } catch (err) {
-      log(`weekly run ${weekStart} failed: ${errorMessage(err)}`);
-      allOk = false;
+      log(`daily run ${date} failed: ${errorMessage(err)}`);
+    }
+
+    if (dayOfWeek === 0) {
+      const weekStart = getCstWeekStartMonday(runNow);
+      try {
+        log(`weekly run started for ${weekStart}`);
+        await runReport("weekly", weekStart, ["zh", "en"], {
+          force: false,
+          keep: false,
+          waitSeconds: DEFAULT_WAIT_SECONDS,
+          timeoutMs: DEFAULT_TIMEOUT_MS,
+          deadlineMs: null,
+        });
+      } catch (err) {
+        log(`weekly run ${weekStart} failed: ${errorMessage(err)}`);
+      }
     }
   }
-
-  return allOk;
 }
 
 let options: CliOptions;
@@ -831,13 +855,6 @@ try {
 
 if (options.help) {
   printHelp();
-} else if (options.scheduled) {
-  runScheduledOnce()
-    .then((ok) => process.exit(ok ? 0 : 1))
-    .catch((err) => {
-      logError(err);
-      process.exit(1);
-    });
 } else if (options.once) {
   runOnce(options)
     .then((ok) => process.exit(ok ? 0 : 1))
@@ -846,6 +863,8 @@ if (options.help) {
       process.exit(1);
     });
 } else {
-  printHelp();
-  process.exit(2);
+  runScheduler().catch((err) => {
+    logError(err);
+    process.exit(1);
+  });
 }

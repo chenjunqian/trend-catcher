@@ -4,8 +4,8 @@ import {
   formatCstDate,
   formatCstTimestamp,
   formatLogLine,
+  getNextScheduledRunMs,
   getOffPeakDeadlineMs,
-  getScheduledRunDeadlineMs,
   isDeepSeekPeak,
   getCstWeekStartMonday,
   getLatestWeeklyWeekStart,
@@ -18,10 +18,8 @@ import {
   buildVideoPrompt,
   buildFfmpegMuxArgs,
   buildWebVtt,
-  buildDshArgs,
   computeSceneTimings,
   parseNarrationPlan,
-  resolveDshProfilePatchPath,
   withRetry,
   narratorVoice,
 } from "./helpers";
@@ -39,17 +37,20 @@ describe("CST date helpers", () => {
     expect(formatLogLine("hello", ms)).toBe("[2026-12-21 07:30:00 CST] hello");
   });
 
+  it("schedules the next 08:15 CST run later the same day", () => {
+    const now = utc(2026, 12, 21, 0, 0);
+    expect(getNextScheduledRunMs(now)).toBe(utc(2026, 12, 21, 0, 15));
+  });
+
+  it("rolls the next run to tomorrow when 08:15 CST has passed", () => {
+    const now = utc(2026, 12, 21, 0, 15);
+    expect(getNextScheduledRunMs(now)).toBe(utc(2026, 12, 22, 0, 15));
+  });
+
   it("computes the off-peak deadline only on weekdays", () => {
     expect(getOffPeakDeadlineMs(utc(2026, 12, 21, 0, 0))).toBe(utc(2026, 12, 21, 0, 52));
     expect(getOffPeakDeadlineMs(utc(2026, 12, 20, 0, 0))).toBeNull();
     expect(getOffPeakDeadlineMs(utc(2026, 12, 19, 0, 0))).toBeNull();
-  });
-
-  it("drops a deadline that has already passed for a late scheduled run", () => {
-    expect(getScheduledRunDeadlineMs(utc(2026, 12, 21, 0, 15))).toBe(utc(2026, 12, 21, 0, 52));
-    expect(getScheduledRunDeadlineMs(utc(2026, 12, 21, 0, 52))).toBeNull();
-    expect(getScheduledRunDeadlineMs(utc(2026, 12, 21, 1, 10))).toBeNull();
-    expect(getScheduledRunDeadlineMs(utc(2026, 12, 20, 0, 15))).toBeNull();
   });
 
   it("detects DeepSeek peak windows in Beijing time", () => {
@@ -113,10 +114,9 @@ describe("env parsing", () => {
 });
 
 describe("parseCliArgs", () => {
-  it("defaults to no run with daily, all languages and hyperframes", () => {
+  it("defaults to scheduler mode with daily, all languages and hyperframes", () => {
     expect(parseCliArgs([])).toEqual({
       once: false,
-      scheduled: false,
       help: false,
       type: "daily",
       lang: "all",
@@ -124,13 +124,6 @@ describe("parseCliArgs", () => {
       keep: false,
       waitSeconds: 900,
       timeoutMs: 20 * 60 * 1000,
-    });
-  });
-
-  it("parses scheduled mode", () => {
-    expect(parseCliArgs(["--scheduled"])).toMatchObject({
-      once: false,
-      scheduled: true,
     });
   });
 
@@ -183,7 +176,7 @@ describe("buildVideoPrompt", () => {
   });
 
   it("builds one shared language-neutral composition with a narration plan", () => {
-    expect(prompt.startsWith("/hyperframes ")).toBe(true);
+    expect(prompt.startsWith("/skill:hyperframes ")).toBe(true);
     expect(prompt).toContain("2026-12-20");
     expect(prompt).toContain("中英文共用");
     expect(prompt).toContain("narration.json");
@@ -194,6 +187,8 @@ describe("buildVideoPrompt", () => {
     expect(prompt).toContain("read_image");
     expect(prompt).toContain("source-images/manifest.json");
     expect(prompt).toContain("3D");
+    expect(prompt).toContain("用代码生成图片");
+    expect(prompt).toContain("禁止 AI 生图");
     expect(prompt).toContain("不要上传 R2");
     expect(prompt).toContain("不要调用 /internal/media/callback");
     expect(prompt).toContain("telemetry");
@@ -410,46 +405,6 @@ describe("buildFfmpegMuxArgs", () => {
         output: "/tmp/video.mp4",
       })
     ).toThrow(/contiguous/);
-  });
-});
-
-describe("buildDshArgs", () => {
-  it("runs DSH headless unattended with the media and active profile overlays", () => {
-    expect(
-      buildDshArgs("render the video", [
-        "/repo/scripts/media/dsh-media.patch.yml",
-        "/home/me/.dsh/profiles/web/cordis.patch.yml",
-      ])
-    ).toEqual([
-      "--profile",
-      "headless",
-      "--patch",
-      "/repo/scripts/media/dsh-media.patch.yml",
-      "--patch",
-      "/home/me/.dsh/profiles/web/cordis.patch.yml",
-      "--permission-mode",
-      "danger-full-access",
-      "--approval-policy",
-      "never",
-      "render the video",
-    ]);
-  });
-});
-
-describe("resolveDshProfilePatchPath", () => {
-  it("uses the active DSH home and profile", () => {
-    expect(
-      resolveDshProfilePatchPath(
-        { DSH_HOME: "/tmp/dsh-home", DSH_PROFILE: "web" },
-        "/home/me"
-      )
-    ).toBe("/tmp/dsh-home/profiles/web/cordis.patch.yml");
-  });
-
-  it("falls back to the web profile under the default DSH home", () => {
-    expect(resolveDshProfilePatchPath({}, "/home/me")).toBe(
-      "/home/me/.dsh/profiles/web/cordis.patch.yml"
-    );
   });
 });
 

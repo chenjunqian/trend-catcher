@@ -92,18 +92,17 @@ Daily/weekly videos are generated on the local machine (never in Workers/Contain
 # One-time: create the R2 media bucket (already created for trend-catcher)
 cf r2 buckets create --name trend-catcher-media
 
-# The DSH automation task "生成趋势报告视频" runs this daily at 08:15 Asia/Shanghai
-# (Sunday also weekly). Run it manually once to simulate the scheduled trigger:
-bun scripts/media/generate-report-video.ts --scheduled
+# Run the scheduler in tmux (daily at 08:15 Asia/Shanghai; Sunday also weekly)
+bun scripts/media/generate-report-video.ts
 
-# Generate one report now; without --type/--date it picks the latest available daily report,
+# Or generate one report now; without --type/--date it picks the latest available daily report,
 # and without --lang it generates both zh and en
 bun scripts/media/generate-report-video.ts --once
 bun scripts/media/generate-report-video.ts --once --type weekly   # latest weekly report
 bun scripts/media/generate-report-video.ts --once --date 2026-12-20 --lang zh
 ```
 
-Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, `MINIMAX_API_KEY` from the environment or `~/.zshrc.local`, prefetches real project/article images into each run's `source-images/` folder, then invokes local `dsh headless` with `/hyperframes` to render a 1280x720 16:9 video with MiniMax TTS narration (sweet female voice), real source images and code-generated 3D fallbacks, validates/upload the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). DSH discovers the project skills under `.agents/skills/` automatically; `scripts/media/dsh-media.patch.yml` hides web, subagent, workflow, goal, and AGENTS.md context and restores stored DSH credentials; the script also applies the active DSH profile's `cordis.patch.yml` (from `DSH_PROFILE`, default `web`) as a later overlay, so the video agent follows the provider, model, reasoning, and auth configured in DSH, including future MiniMax Plan changes. Requires `dsh` on `PATH` (override with `DSH_BIN`). The DSH host must be running at trigger time; the automation task creates one session on first delivery and reuses it afterwards. Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
+Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, prefetches real project/article images into each run's `source-images/` folder, then invokes local `pi` with the project skills under `.agents/skills/` to write one shared, language-neutral HyperFrames composition plus `narration.json` (real source images and code-generated 3D fallbacks; no audio, render, poster or VTT). The script then synthesizes narration per language with local Kokoro by default (`TTS_PROVIDER=minimax` + `MINIMAX_API_KEY` from the environment or `~/.zshrc.local` for MiniMax TTS), extends the scene timeline to fit the longer narration, renders the silent 1280x720 16:9 master once, muxes each language's audio into its MP4, builds VTT captions and a poster, uploads the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Requires `pi` on `PATH` (override with `PI_BIN`); provider/model/thinking default to `PI_PROVIDER=deepseek`, `PI_MODEL=deepseek-flash`, `PI_THINKING=medium`. Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
 
 Cron runs automatically at UTC 0:00 AM (8:00 AM Beijing) daily.
 
