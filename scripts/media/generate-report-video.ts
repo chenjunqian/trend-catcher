@@ -192,9 +192,9 @@ async function waitForReport(
 }
 
 function buildPiArgs(prompt: string): string[] {
-  const provider = process.env.PI_PROVIDER || "deepseek";
-  const model = process.env.PI_MODEL || "deepseek-flash";
-  const thinking = process.env.PI_THINKING || "medium";
+  const provider = process.env.PI_PROVIDER || "minimax-cn";
+  const model = process.env.PI_MODEL || "DeepSeek-Flash";
+  const thinking = process.env.PI_THINKING || "high";
   const skillNames = ["hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use", "minimax-media"];
   const skills = skillNames.map((name) => resolve(ROOT, `.agents/skills/${name}`));
 
@@ -756,9 +756,9 @@ Environment:
                              (auto-detects ~/.venvs/kokoro/bin/python when present).
   SITE_URL                   Default: https://trendcatcher.guoshaotech.com
   R2_BUCKET_NAME             Default: trend-catcher-media
-  PI_PROVIDER                Default: deepseek
-  PI_MODEL                   Default: deepseek-flash
-  PI_THINKING                Default: medium
+  PI_PROVIDER                Default: minimax-cn
+  PI_MODEL                   Default: DeepSeek-Flash
+  PI_THINKING                Default: high
   PI_BIN                     Default: pi
   CF_BIN                     Default: cf
   MEDIA_LOG_FILE             Default: logs/media.log (relative to project root; gitignored)`);
