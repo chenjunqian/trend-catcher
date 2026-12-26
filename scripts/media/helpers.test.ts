@@ -21,7 +21,6 @@ import {
   computeSceneTimings,
   parseNarrationPlan,
   withRetry,
-  narratorVoice,
 } from "./helpers";
 
 function utc(year: number, month: number, day: number, hour: number, minute = 0) {
@@ -106,8 +105,8 @@ describe("env parsing", () => {
   });
 
   it("extracts exported values from a shell file", () => {
-    const content = 'export FOO=bar\nexport MINIMAX_API_KEY="quoted"\n';
-    expect(extractShellExport(content, "MINIMAX_API_KEY")).toBe("quoted");
+    const content = 'export FOO=bar\nexport EDGE_TTS_PYTHON="quoted"\n';
+    expect(extractShellExport(content, "EDGE_TTS_PYTHON")).toBe("quoted");
     expect(extractShellExport(content, "FOO")).toBe("bar");
     expect(extractShellExport(content, "MISSING")).toBeNull();
   });
@@ -158,13 +157,6 @@ describe("parseCliArgs", () => {
     expect(() => parseCliArgs(["--date", "2026/12/20"])).toThrow();
     expect(() => parseCliArgs(["--lang", "fr"])).toThrow();
     expect(() => parseCliArgs(["--unknown"])).toThrow();
-  });
-});
-
-describe("narratorVoice", () => {
-  it("picks a bright female voice for both languages", () => {
-    expect(narratorVoice("zh")).toBe("female-shaonv");
-    expect(narratorVoice("en")).toBe("English_Graceful_Lady");
   });
 });
 

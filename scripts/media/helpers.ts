@@ -640,10 +640,6 @@ export interface BuildVideoPromptParams {
   imagesManifestFile?: string;
 }
 
-export function narratorVoice(lang: "zh" | "en"): string {
-  return lang === "zh" ? "female-shaonv" : "English_Graceful_Lady";
-}
-
 export function buildVideoPrompt(params: BuildVideoPromptParams): string {
   return buildHyperframesVideoPrompt(params);
 }
@@ -701,8 +697,8 @@ function buildHyperframesVideoPrompt(params: BuildVideoPromptParams): string {
    - 外层脚本会在配音生成后按实际时长延长（不会缩短）每个 scene 的 data-duration，并重新计算 data-start 与 root data-duration。请按目标时长规划：场景动画在计划时长内完成并保持最终画面，结尾不要淡出到空画面。
 6. 配音文稿 ${narrationFile}：JSON，格式 {"scenes":[{"id":"intro","duration":15,"zh":"...","en":"..."},...]}。id 使用简短的英文小写名称（如 intro、security），并与 index.html 的 scene host 保持一致。每个 scene 的 zh/en 必须一一对应、内容相同、事实/数字/顺序一致、长度相近；zh 用自然普通话，en 用自然英文；不要使用 <#0.4#> 之类的停顿标记，用标点表达停顿。duration 为计划秒数（数字），按 zh 约 4.2 字/秒、en 约 2.6 词/秒估算，取两者较大值加约 0.6 秒；所有 scene 的 duration 之和对齐目标总时长 ${targetDuration}。每个 scene 的口播控制在约 15-25 秒（日报 3-4 个场景）或约 20-30 秒（周报 4-6 个场景）。
 7. 画面与图片：优先使用图片清单中的真实图片（最多选 4 张，给视频重点讲述的项目/内容配图）。把选中的本地图片复制到 ${videoProject}/assets/images/，在 HTML 中用相对路径 'assets/images/...' 引用；禁止在 composition 里使用 http(s) 图片地址或任何运行时网络请求。图片卡片旁标注项目名/来源域名，保持 16:9 版式和可读性，不拉伸、不遮挡。
-   - 如果某个重点内容缺少可用图片，或清单为空/下载失败：用代码生成 3D 模型或程序化图形/动画作为替代（例如 CSS 3D、Canvas/WebGL、Three.js 等本地确定性绘制，按 hyperframes 的 hf-seek 协议或 GSAP 时间轴从时间推导画面），不要退回纯文字堆叠；禁止 AI 生图、mmx_image.py 或任何远程素材服务；除 HyperFrames 内置或自动本地化的 GSAP 等库外，不要加载其他远程脚本/字体/模型。
-   - 图片规则：凡是视频需要新生成的图片（插画、图标、背景、封面图、程序化纹理等），一律用代码生成图片（SVG、Canvas、CSS、Three.js/WebGL 或本地脚本用代码绘制并导出到 ${videoProject}/assets/images/）；禁止使用 AI 生图、mmx_image.py、图片搜索或任何远程素材服务。
+   - 如果某个重点内容缺少可用图片，或清单为空/下载失败：用代码生成 3D 模型或程序化图形/动画作为替代（例如 CSS 3D、Canvas/WebGL、Three.js 等本地确定性绘制，按 hyperframes 的 hf-seek 协议或 GSAP 时间轴从时间推导画面），不要退回纯文字堆叠；禁止 AI 生图或任何远程素材服务；除 HyperFrames 内置或自动本地化的 GSAP 等库外，不要加载其他远程脚本/字体/模型。
+   - 图片规则：凡是视频需要新生成的图片（插画、图标、背景、封面图、程序化纹理等），一律用代码生成图片（SVG、Canvas、CSS、Three.js/WebGL 或本地脚本用代码绘制并导出到 ${videoProject}/assets/images/）；禁止使用 AI 生图、图片搜索或任何远程素材服务。
    - 字体：${fontHint}
    - 画面文字字号克制：正文/标签约 22-32px、标题约 48-72px（按 1280x720）；不要烧录字幕。
 8. 流程：遵循 hyperframes skill：编写 index.html + compositions/*.html + assets/ → 写出 ${narrationFile} → 'npx --yes hyperframes check --json' 修复所有 error 并权衡 warning → 'npx --yes hyperframes snapshot --review' 并用 read_image 工具查看图片，至少检查一轮画面/排版/图片清晰度。不要运行 render，不要运行 npx hyperframes tts / transcribe，不要生成 VTT 或封面。

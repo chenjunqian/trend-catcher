@@ -73,11 +73,6 @@ function loadLocalEnv(): void {
   if (existsSync(zshLocal)) {
     const content = readFileSync(zshLocal, "utf8");
     for (const key of [
-      "MINIMAX_API_KEY",
-      "MINIMAX_API_BASE",
-      "MINIMAX_TTS_MODEL",
-      "MINIMAX_VOICE_ZH",
-      "MINIMAX_VOICE_EN",
       "TTS_PROVIDER",
       "EDGE_TTS_PYTHON",
       "EDGE_TTS_PROXY",
@@ -201,7 +196,7 @@ function buildPiArgs(prompt: string): string[] {
   const provider = process.env.PI_PROVIDER || "minimax-cn";
   const model = process.env.PI_MODEL || "DeepSeek-Flash";
   const thinking = process.env.PI_THINKING || "high";
-  const skillNames = ["hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use", "minimax-media"];
+  const skillNames = ["hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use"];
   const skills = skillNames.map((name) => resolve(ROOT, `.agents/skills/${name}`));
 
   const args = [
@@ -497,7 +492,6 @@ async function processReport(params: {
     const ttsConfig = resolveTtsConfig();
     const clipsByLang = new Map<VideoLang, Map<string, NarrationClip>>();
     const audioDurations: Record<string, Record<string, number>> = {};
-    let totalTtsCny = 0;
     for (const lang of langs) {
       const langDir = resolve(videoProject, "assets/narration", lang);
       const byScene = new Map<string, NarrationClip>();
@@ -514,12 +508,8 @@ async function processReport(params: {
         });
         byScene.set(scene.id, clip);
         audioDurations[lang][scene.id] = clip.durationSeconds;
-        if (clip.estimatedCny !== null) totalTtsCny += clip.estimatedCny;
       }
       clipsByLang.set(lang, byScene);
-    }
-    if (totalTtsCny > 0) {
-      log(`${type} ${date}: narration TTS estimated cost CNY ${totalTtsCny.toFixed(4)}`);
     }
 
     const timings = computeSceneTimings({
@@ -718,12 +708,6 @@ async function runReport(
   if (!process.env.INTERNAL_SECRET) {
     throw new Error("INTERNAL_SECRET is not set (add it to .dev.vars or the environment)");
   }
-  const ttsConfig = resolveTtsConfig();
-  if (ttsConfig.provider === "minimax" && !process.env.MINIMAX_API_KEY) {
-    throw new Error(
-      "MINIMAX_API_KEY is not set (export it or put it in ~/.zshrc.local, or unset TTS_PROVIDER to use Edge TTS)"
-    );
-  }
 
   const report = await waitForReport(type, date, opts.waitSeconds);
   return processReport({
@@ -767,11 +751,7 @@ Options:
 
 Environment:
   INTERNAL_SECRET            Required; read from .dev.vars automatically.
-  MINIMAX_API_KEY            Required when TTS_PROVIDER=minimax.
-  TTS_PROVIDER               edge (default, free Edge neural TTS), kokoro or minimax.
-  MINIMAX_TTS_MODEL          Default: speech-2.8-hd (use speech-2.8-turbo to save 43%).
-  MINIMAX_VOICE_ZH           Default: female-shaonv
-  MINIMAX_VOICE_EN           Default: English_Graceful_Lady
+  TTS_PROVIDER               edge (default, free Edge neural TTS) or kokoro.
   EDGE_VOICE_ZH              Default: zh-CN-XiaoxiaoNeural
   EDGE_VOICE_EN              Default: en-US-AriaNeural
   EDGE_RATE_ZH               Default: +8%
