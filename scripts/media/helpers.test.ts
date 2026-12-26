@@ -122,6 +122,7 @@ describe("parseCliArgs", () => {
       lang: "all",
       force: false,
       keep: false,
+      reuse: false,
       waitSeconds: 900,
       timeoutMs: 20 * 60 * 1000,
     });
@@ -135,6 +136,7 @@ describe("parseCliArgs", () => {
       "--lang", "zh",
       "--force",
       "--keep",
+      "--reuse",
       "--wait-seconds", "60",
       "--timeout-minutes", "5",
     ]);
@@ -145,6 +147,7 @@ describe("parseCliArgs", () => {
       lang: "zh",
       force: true,
       keep: true,
+      reuse: true,
       waitSeconds: 60,
       timeoutMs: 300000,
     });

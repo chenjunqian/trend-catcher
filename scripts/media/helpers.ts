@@ -8,6 +8,7 @@ export interface CliOptions {
   lang: "all" | "zh" | "en";
   force: boolean;
   keep: boolean;
+  reuse: boolean;
   waitSeconds: number;
   timeoutMs: number;
 }
@@ -591,6 +592,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     lang: "all",
     force: false,
     keep: false,
+    reuse: false,
     waitSeconds: 900,
     timeoutMs: 20 * 60 * 1000,
   };
@@ -601,6 +603,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--force") opts.force = true;
     else if (arg === "--keep") opts.keep = true;
+    else if (arg === "--reuse") opts.reuse = true;
     else if (arg === "--type") {
       const value = argv[++i];
       if (value !== "daily" && value !== "weekly") throw new Error("--type must be daily or weekly");

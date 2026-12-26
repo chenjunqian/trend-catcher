@@ -79,6 +79,12 @@ function loadLocalEnv(): void {
       "MINIMAX_VOICE_ZH",
       "MINIMAX_VOICE_EN",
       "TTS_PROVIDER",
+      "EDGE_TTS_PYTHON",
+      "EDGE_TTS_PROXY",
+      "EDGE_VOICE_ZH",
+      "EDGE_VOICE_EN",
+      "EDGE_RATE_ZH",
+      "EDGE_RATE_EN",
       "KOKORO_VOICE_ZH",
       "KOKORO_VOICE_EN",
     ]) {
@@ -390,10 +396,11 @@ async function processReport(params: {
   report: InternalReportResponse;
   force: boolean;
   keep: boolean;
+  reuse: boolean;
   timeoutMs: number;
   deadlineMs: number | null;
 }): Promise<boolean> {
-  const { type, date, langs, report, force, keep, deadlineMs } = params;
+  const { type, date, langs, report, force, keep, reuse, deadlineMs } = params;
   const pendingLangs = langs.filter((lang) => {
     if (isLanguageReady(report.media, lang) && !force) {
       log(`${type} ${date} ${lang}: media already ready, skipping`);
@@ -414,7 +421,15 @@ async function processReport(params: {
       : params.timeoutMs;
 
   const workdir = resolve(WORK_ROOT, `${type}-${date}`);
-  if (existsSync(workdir) && !keep) {
+  const narrationFile = resolve(workdir, "narration.json");
+  const videoProject = resolve(workdir, "video");
+  const indexPath = resolve(videoProject, "index.html");
+  const reuseExisting =
+    reuse &&
+    existsSync(narrationFile) &&
+    statSync(narrationFile).size > 0 &&
+    existsSync(indexPath);
+  if (existsSync(workdir) && !keep && !reuseExisting) {
     rmSync(workdir, { recursive: true, force: true });
   }
   mkdirSync(workdir, { recursive: true });
@@ -435,43 +450,46 @@ async function processReport(params: {
   );
 
   const imagesManifestFile = resolve(workdir, "source-images/manifest.json");
-  try {
-    const manifest = await prefetchReportImages({
-      report,
-      outputDir: resolve(workdir, "source-images"),
-      logger: log,
-    });
-    log(
-      `${type} ${date}: prefetched ${manifest.images.length} images (${manifest.skipped.length} skipped)`
-    );
-  } catch (err) {
-    log(`${type} ${date}: image prefetch failed: ${errorMessage(err)}`);
-    mkdirSync(resolve(workdir, "source-images"), { recursive: true });
-    writeFileSync(imagesManifestFile, JSON.stringify({ images: [], skipped: [] }, null, 2));
-  }
-
-  const prompt = buildVideoPrompt({ type, date, workdir, reportFile, imagesManifestFile });
-  writeFileSync(resolve(workdir, "prompt.txt"), prompt);
-  const piLog = resolve(workdir, "pi.log");
-  writeFileSync(piLog, "");
-
-  log(
-    `${type} ${date}: starting shared pi in ${workdir} (timeout ${Math.round(timeoutMs / 60000)} min, peak=${isDeepSeekPeak(Date.now())})`
-  );
-
-  try {
-    const { code, timedOut } = await runPi(prompt, piLog, timeoutMs);
-    if (code !== 0 || timedOut) {
-      throw new Error(`pi exited with code ${code}${timedOut ? " (timeout)" : ""}; see ${piLog}`);
+  let runError: Error | null = null;
+  if (reuseExisting) {
+    log(`${type} ${date}: reusing existing workdir ${workdir}`);
+  } else {
+    try {
+      const manifest = await prefetchReportImages({
+        report,
+        outputDir: resolve(workdir, "source-images"),
+        logger: log,
+      });
+      log(
+        `${type} ${date}: prefetched ${manifest.images.length} images (${manifest.skipped.length} skipped)`
+      );
+    } catch (err) {
+      log(`${type} ${date}: image prefetch failed: ${errorMessage(err)}`);
+      mkdirSync(resolve(workdir, "source-images"), { recursive: true });
+      writeFileSync(imagesManifestFile, JSON.stringify({ images: [], skipped: [] }, null, 2));
     }
 
-    const narrationFile = resolve(workdir, "narration.json");
+    const prompt = buildVideoPrompt({ type, date, workdir, reportFile, imagesManifestFile });
+    writeFileSync(resolve(workdir, "prompt.txt"), prompt);
+    const piLog = resolve(workdir, "pi.log");
+    writeFileSync(piLog, "");
+
+    log(
+      `${type} ${date}: starting shared pi in ${workdir} (timeout ${Math.round(timeoutMs / 60000)} min, peak=${isDeepSeekPeak(Date.now())})`
+    );
+    const { code, timedOut } = await runPi(prompt, piLog, timeoutMs);
+    if (code !== 0 || timedOut) {
+      runError = new Error(`pi exited with code ${code}${timedOut ? " (timeout)" : ""}; see ${piLog}`);
+    }
+  }
+
+  try {
+    if (runError) throw runError;
+
     if (!existsSync(narrationFile) || statSync(narrationFile).size === 0) {
       throw new Error(`missing narration plan: ${narrationFile}`);
     }
     const plan = parseNarrationPlan(readFileSync(narrationFile, "utf8"));
-    const videoProject = resolve(workdir, "video");
-    const indexPath = resolve(videoProject, "index.html");
     if (!existsSync(indexPath)) {
       throw new Error(`missing HyperFrames composition: ${indexPath}`);
     }
@@ -691,6 +709,7 @@ async function runReport(
   opts: {
     force: boolean;
     keep: boolean;
+    reuse: boolean;
     waitSeconds: number;
     timeoutMs: number;
     deadlineMs: number | null;
@@ -702,7 +721,7 @@ async function runReport(
   const ttsConfig = resolveTtsConfig();
   if (ttsConfig.provider === "minimax" && !process.env.MINIMAX_API_KEY) {
     throw new Error(
-      "MINIMAX_API_KEY is not set (export it or put it in ~/.zshrc.local, or unset TTS_PROVIDER to use Kokoro)"
+      "MINIMAX_API_KEY is not set (export it or put it in ~/.zshrc.local, or unset TTS_PROVIDER to use Edge TTS)"
     );
   }
 
@@ -714,6 +733,7 @@ async function runReport(
     report,
     force: opts.force,
     keep: opts.keep,
+    reuse: opts.reuse,
     timeoutMs: opts.timeoutMs,
     deadlineMs: opts.deadlineMs,
   });
@@ -739,6 +759,8 @@ Options:
                              language gets its own narration and subtitles.
   --force                    Regenerate even if media is already ready.
   --keep                     Keep the existing tmp/media work directory.
+  --reuse                    Reuse the existing work directory (skip pi authoring)
+                             for re-synthesis, timeline refresh and re-render.
   --wait-seconds N           Max seconds to wait for the report to be ready (default: 900).
   --timeout-minutes N        Max minutes for the shared pi authoring run (default: 20).
   -h, --help                 Show this help.
@@ -746,10 +768,16 @@ Options:
 Environment:
   INTERNAL_SECRET            Required; read from .dev.vars automatically.
   MINIMAX_API_KEY            Required when TTS_PROVIDER=minimax.
-  TTS_PROVIDER               kokoro (default, free local TTS) or minimax.
+  TTS_PROVIDER               edge (default, free Edge neural TTS), kokoro or minimax.
   MINIMAX_TTS_MODEL          Default: speech-2.8-hd (use speech-2.8-turbo to save 43%).
   MINIMAX_VOICE_ZH           Default: female-shaonv
   MINIMAX_VOICE_EN           Default: English_Graceful_Lady
+  EDGE_VOICE_ZH              Default: zh-CN-XiaoxiaoNeural
+  EDGE_VOICE_EN              Default: en-US-AriaNeural
+  EDGE_RATE_ZH               Default: +8%
+  EDGE_RATE_EN               Default: +6%
+  EDGE_TTS_PYTHON            Python 3 with edge-tts (auto-detects ~/.venvs/edge-tts/bin/python).
+  EDGE_TTS_PROXY             Optional proxy for Edge TTS (falls back to HTTPS_PROXY/HTTP_PROXY).
   KOKORO_VOICE_ZH            Default: zf_xiaobei
   KOKORO_VOICE_EN            Default: af_heart
   HYPERFRAMES_PYTHON         Python 3.10+ with kokoro-onnx and soundfile for kokoro
@@ -783,6 +811,7 @@ async function runOnce(options: CliOptions): Promise<boolean> {
   return runReport(type, date, langs, {
     force: options.force,
     keep: options.keep,
+    reuse: options.reuse,
     waitSeconds: options.waitSeconds,
     timeoutMs: options.timeoutMs,
     deadlineMs: null,
@@ -818,6 +847,7 @@ async function runScheduler(): Promise<void> {
       await runReport("daily", date, ["zh", "en"], {
         force: false,
         keep: false,
+        reuse: false,
         waitSeconds: DEFAULT_WAIT_SECONDS,
         timeoutMs: DEFAULT_TIMEOUT_MS,
         deadlineMs,
@@ -833,6 +863,7 @@ async function runScheduler(): Promise<void> {
         await runReport("weekly", weekStart, ["zh", "en"], {
           force: false,
           keep: false,
+          reuse: false,
           waitSeconds: DEFAULT_WAIT_SECONDS,
           timeoutMs: DEFAULT_TIMEOUT_MS,
           deadlineMs: null,
