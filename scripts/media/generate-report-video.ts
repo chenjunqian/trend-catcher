@@ -4,24 +4,32 @@ import { homedir } from "node:os";
 import "../proxy";
 import { dirname, resolve } from "node:path";
 import {
+  applySceneTimelineToIndexHtml,
+  buildFfmpegMuxArgs,
   buildVideoPrompt,
+  buildWebVtt,
+  computeSceneTimings,
   extractShellExport,
   formatCstDate,
   formatCstTimestamp,
   formatLogLine,
   getCstWeekStartMonday,
-  getLatestWeeklyWeekStart,
   getNextScheduledRunMs,
   getOffPeakDeadlineMs,
   isDeepSeekPeak,
   mediaKeys,
+  parseNarrationPlan,
   parseCliArgs,
   pickLatestReportDate,
   parseDotEnv,
   toCstParts,
+  withRetry,
 } from "./helpers";
 import type { CliOptions } from "./helpers";
+import { runCapture } from "./exec";
 import { prefetchReportImages } from "./images";
+import { resolveTtsConfig, synthesizeNarration } from "./tts";
+import type { NarrationClip } from "./tts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const WORK_ROOT = resolve(ROOT, "tmp/media");
@@ -64,7 +72,22 @@ function loadLocalEnv(): void {
   const zshLocal = resolve(homedir(), ".zshrc.local");
   if (existsSync(zshLocal)) {
     const content = readFileSync(zshLocal, "utf8");
-    for (const key of ["MINIMAX_API_KEY", "MINIMAX_API_BASE"]) {
+    for (const key of [
+      "MINIMAX_API_KEY",
+      "MINIMAX_API_BASE",
+      "MINIMAX_TTS_MODEL",
+      "MINIMAX_VOICE_ZH",
+      "MINIMAX_VOICE_EN",
+      "TTS_PROVIDER",
+      "EDGE_TTS_PYTHON",
+      "EDGE_TTS_PROXY",
+      "EDGE_VOICE_ZH",
+      "EDGE_VOICE_EN",
+      "EDGE_RATE_ZH",
+      "EDGE_RATE_EN",
+      "KOKORO_VOICE_ZH",
+      "KOKORO_VOICE_EN",
+    ]) {
       if (!process.env[key]) {
         const value = extractShellExport(content, key);
         if (value) process.env[key] = value;
@@ -113,31 +136,6 @@ function logError(err: unknown): void {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-async function runCapture(
-  cmd: string[],
-  timeoutMs = 120000
-): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
-  let timedOut = false;
-  const proc = Bun.spawn(cmd, {
-    cwd: ROOT,
-    stdout: "pipe",
-    stderr: "pipe",
-    env: process.env,
-  });
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill();
-  }, timeoutMs);
-
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  const code = await proc.exited;
-  clearTimeout(timer);
-  return { code, stdout, stderr, timedOut };
 }
 
 interface TimelineResponse {
@@ -200,9 +198,9 @@ async function waitForReport(
 }
 
 function buildPiArgs(prompt: string): string[] {
-  const provider = process.env.PI_PROVIDER || "deepseek";
-  const model = process.env.PI_MODEL || "deepseek-flash";
-  const thinking = process.env.PI_THINKING || "medium";
+  const provider = process.env.PI_PROVIDER || "minimax-cn";
+  const model = process.env.PI_MODEL || "DeepSeek-Flash";
+  const thinking = process.env.PI_THINKING || "high";
   const skillNames = ["hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use", "minimax-media"];
   const skills = skillNames.map((name) => resolve(ROOT, `.agents/skills/${name}`));
 
@@ -314,21 +312,25 @@ async function inspectVideo(file: string): Promise<{
 
 async function uploadObject(key: string, file: string, contentType: string): Promise<void> {
   const cfBin = process.env.CF_BIN || "cf";
-  const res = await runCapture(
-    [
-      cfBin,
-      "r2",
-      "objects",
-      "put",
-      key,
-      "--bucket-name",
-      getBucket(),
-      "--file",
-      file,
-      "--content-type",
-      contentType,
-    ],
-    300000
+  const res = await withRetry(
+    () =>
+      runCapture(
+        [
+          cfBin,
+          "r2",
+          "objects",
+          "put",
+          key,
+          "--bucket-name",
+          getBucket(),
+          "--file",
+          file,
+          "--content-type",
+          contentType,
+        ],
+        300000
+      ),
+    (result) => result.code === 0
   );
   if (res.code !== 0) {
     const detail = (res.stderr || res.stdout).trim().slice(0, 400);
@@ -341,18 +343,31 @@ async function postCallback(payload: Record<string, unknown>): Promise<void> {
   const secret = process.env.INTERNAL_SECRET;
   if (!secret) throw new Error("INTERNAL_SECRET is not set");
 
-  const res = await fetch(`${getSiteUrl()}/internal/media/callback`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${secret}`,
-      "Content-Type": "application/json",
+  const result = await withRetry(
+    async () => {
+      try {
+        const res = await fetch(`${getSiteUrl()}/internal/media/callback`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!res.ok) {
+          const body = (await res.text()).slice(0, 300);
+          return { ok: false, error: `POST /internal/media/callback failed: HTTP ${res.status} ${body}` };
+        }
+        return { ok: true, error: "" };
+      } catch (err) {
+        return { ok: false, error: `POST /internal/media/callback failed: ${errorMessage(err)}` };
+      }
     },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) {
-    const body = (await res.text()).slice(0, 300);
-    throw new Error(`POST /internal/media/callback failed: HTTP ${res.status} ${body}`);
+    (attempt) => attempt.ok
+  );
+  if (!result.ok) {
+    throw new Error(result.error);
   }
 }
 
@@ -361,31 +376,43 @@ function reportPageUrl(type: ReportType, date: string, lang: VideoLang): string 
   return `${getSiteUrl()}${path}?lang=${lang}`;
 }
 
-async function processLanguage(params: {
+function isLanguageReady(media: MediaRow[] | undefined, lang: VideoLang): boolean {
+  return (media ?? []).some((row) => row.lang === lang && row.kind === "video" && row.status === "ready");
+}
+
+function parseCheckOk(stdout: string): boolean {
+  try {
+    const parsed = JSON.parse(stdout) as { ok?: unknown };
+    return parsed.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function processReport(params: {
   type: ReportType;
   date: string;
-  lang: VideoLang;
+  langs: VideoLang[];
   report: InternalReportResponse;
   force: boolean;
   keep: boolean;
+  reuse: boolean;
   timeoutMs: number;
   deadlineMs: number | null;
 }): Promise<boolean> {
-  const { type, date, lang, report, force, keep, deadlineMs } = params;
-  const existing = (report.media ?? []).find(
-    (row) => row.lang === lang && row.kind === "video"
-  );
-  if (existing?.status === "ready" && !force) {
-    log(`${type} ${date} ${lang}: media already ready, skipping`);
-    return true;
-  }
-
-  if (deadlineMs !== null) {
-    const remaining = deadlineMs - Date.now();
-    if (remaining < 60000) {
-      log(`${type} ${date} ${lang}: off-peak deadline reached, skipping`);
+  const { type, date, langs, report, force, keep, reuse, deadlineMs } = params;
+  const pendingLangs = langs.filter((lang) => {
+    if (isLanguageReady(report.media, lang) && !force) {
+      log(`${type} ${date} ${lang}: media already ready, skipping`);
       return false;
     }
+    return true;
+  });
+  if (pendingLangs.length === 0) return true;
+
+  if (deadlineMs !== null && deadlineMs - Date.now() < 60000) {
+    log(`${type} ${date}: off-peak deadline reached, skipping`);
+    return false;
   }
 
   const timeoutMs =
@@ -393,8 +420,16 @@ async function processLanguage(params: {
       ? Math.min(params.timeoutMs, Math.max(60000, deadlineMs - Date.now() - 30000))
       : params.timeoutMs;
 
-  const workdir = resolve(WORK_ROOT, `${type}-${date}-${lang}`);
-  if (existsSync(workdir) && !keep) {
+  const workdir = resolve(WORK_ROOT, `${type}-${date}`);
+  const narrationFile = resolve(workdir, "narration.json");
+  const videoProject = resolve(workdir, "video");
+  const indexPath = resolve(videoProject, "index.html");
+  const reuseExisting =
+    reuse &&
+    existsSync(narrationFile) &&
+    statSync(narrationFile).size > 0 &&
+    existsSync(indexPath);
+  if (existsSync(workdir) && !keep && !reuseExisting) {
     rmSync(workdir, { recursive: true, force: true });
   }
   mkdirSync(workdir, { recursive: true });
@@ -406,7 +441,6 @@ async function processLanguage(params: {
       {
         reportType: type,
         reportDate: date,
-        lang,
         summary: report.summary,
         media: report.media ?? [],
       },
@@ -416,97 +450,253 @@ async function processLanguage(params: {
   );
 
   const imagesManifestFile = resolve(workdir, "source-images/manifest.json");
-  try {
-    const manifest = await prefetchReportImages({
-      report,
-      outputDir: resolve(workdir, "source-images"),
-      logger: log,
-    });
+  let runError: Error | null = null;
+  if (reuseExisting) {
+    log(`${type} ${date}: reusing existing workdir ${workdir}`);
+  } else {
+    try {
+      const manifest = await prefetchReportImages({
+        report,
+        outputDir: resolve(workdir, "source-images"),
+        logger: log,
+      });
+      log(
+        `${type} ${date}: prefetched ${manifest.images.length} images (${manifest.skipped.length} skipped)`
+      );
+    } catch (err) {
+      log(`${type} ${date}: image prefetch failed: ${errorMessage(err)}`);
+      mkdirSync(resolve(workdir, "source-images"), { recursive: true });
+      writeFileSync(imagesManifestFile, JSON.stringify({ images: [], skipped: [] }, null, 2));
+    }
+
+    const prompt = buildVideoPrompt({ type, date, workdir, reportFile, imagesManifestFile });
+    writeFileSync(resolve(workdir, "prompt.txt"), prompt);
+    const piLog = resolve(workdir, "pi.log");
+    writeFileSync(piLog, "");
+
     log(
-      `${type} ${date} ${lang}: prefetched ${manifest.images.length} images (${manifest.skipped.length} skipped)`
+      `${type} ${date}: starting shared pi in ${workdir} (timeout ${Math.round(timeoutMs / 60000)} min, peak=${isDeepSeekPeak(Date.now())})`
     );
-  } catch (err) {
-    log(`${type} ${date} ${lang}: image prefetch failed: ${errorMessage(err)}`);
-    mkdirSync(resolve(workdir, "source-images"), { recursive: true });
-    writeFileSync(imagesManifestFile, JSON.stringify({ images: [], skipped: [] }, null, 2));
-  }
-
-  const prompt = buildVideoPrompt({ type, date, lang, workdir, reportFile, imagesManifestFile });
-  writeFileSync(resolve(workdir, "prompt.txt"), prompt);
-  const piLog = resolve(workdir, "pi.log");
-  writeFileSync(piLog, "");
-
-  log(
-    `${type} ${date} ${lang}: starting pi in ${workdir} (timeout ${Math.round(timeoutMs / 60000)} min, peak=${isDeepSeekPeak(Date.now())})`
-  );
-
-  const keys = mediaKeys(type, date, lang);
-  try {
     const { code, timedOut } = await runPi(prompt, piLog, timeoutMs);
     if (code !== 0 || timedOut) {
-      throw new Error(`pi exited with code ${code}${timedOut ? " (timeout)" : ""}; see ${piLog}`);
+      runError = new Error(`pi exited with code ${code}${timedOut ? " (timeout)" : ""}; see ${piLog}`);
+    }
+  }
+
+  try {
+    if (runError) throw runError;
+
+    if (!existsSync(narrationFile) || statSync(narrationFile).size === 0) {
+      throw new Error(`missing narration plan: ${narrationFile}`);
+    }
+    const plan = parseNarrationPlan(readFileSync(narrationFile, "utf8"));
+    if (!existsSync(indexPath)) {
+      throw new Error(`missing HyperFrames composition: ${indexPath}`);
+    }
+
+    const ttsConfig = resolveTtsConfig();
+    const clipsByLang = new Map<VideoLang, Map<string, NarrationClip>>();
+    const audioDurations: Record<string, Record<string, number>> = {};
+    let totalTtsCny = 0;
+    for (const lang of langs) {
+      const langDir = resolve(videoProject, "assets/narration", lang);
+      const byScene = new Map<string, NarrationClip>();
+      audioDurations[lang] = {};
+      for (const scene of plan.scenes) {
+        const clip = await synthesizeNarration({
+          text: scene[lang],
+          lang,
+          id: scene.id,
+          outDir: langDir,
+          config: ttsConfig,
+          rootDir: ROOT,
+          log,
+        });
+        byScene.set(scene.id, clip);
+        audioDurations[lang][scene.id] = clip.durationSeconds;
+        if (clip.estimatedCny !== null) totalTtsCny += clip.estimatedCny;
+      }
+      clipsByLang.set(lang, byScene);
+    }
+    if (totalTtsCny > 0) {
+      log(`${type} ${date}: narration TTS estimated cost CNY ${totalTtsCny.toFixed(4)}`);
+    }
+
+    const timings = computeSceneTimings({
+      scenes: plan.scenes,
+      audioDurations,
+      langs,
+      paddingSeconds: 0.6,
+      roundSeconds: 0.1,
+    });
+    const totalDuration = timings.reduce((sum, timing) => sum + timing.duration, 0);
+    const updatedIndex = applySceneTimelineToIndexHtml(readFileSync(indexPath, "utf8"), timings);
+    writeFileSync(indexPath, updatedIndex);
+    writeFileSync(
+      resolve(workdir, "timeline.json"),
+      JSON.stringify({ duration: totalDuration, scenes: timings, langs }, null, 2)
+    );
+    log(
+      `${type} ${date}: shared timeline ${totalDuration.toFixed(1)}s across ${timings.length} scenes`
+    );
+    const hardMaxDuration = type === "daily" ? 90 : 120;
+    if (totalDuration > hardMaxDuration) {
+      log(
+        `${type} ${date}: WARN shared timeline ${totalDuration.toFixed(1)}s exceeds the ${hardMaxDuration}s target`
+      );
+    }
+
+    const check = await runCapture(
+      ["npx", "--yes", "hyperframes", "check", videoProject, "--json"],
+      180000,
+      { cwd: ROOT }
+    );
+    if (check.code !== 0 || !parseCheckOk(check.stdout)) {
+      const detail = (check.stderr || check.stdout).trim().slice(-400);
+      throw new Error(`hyperframes check failed: ${detail}`);
     }
 
     const outDir = resolve(workdir, "out");
-    const videoFile = resolve(outDir, "video.mp4");
-    const posterFile = resolve(outDir, "video.cover.jpg");
-    const captionsFile = resolve(outDir, "video.vtt");
-    if (!existsSync(videoFile) || statSync(videoFile).size === 0) {
-      throw new Error(`missing render output: ${videoFile}`);
-    }
-    if (!existsSync(posterFile) || statSync(posterFile).size === 0) {
-      const frame = await runCapture(
-        ["ffmpeg", "-y", "-ss", "1", "-i", videoFile, "-frames:v", "1", "-q:v", "2", posterFile],
-        120000
-      );
-      if (frame.code !== 0) {
-        throw new Error(`could not generate fallback poster: ${frame.stderr.slice(0, 200)}`);
-      }
-    }
-    for (const file of [videoFile, posterFile, captionsFile]) {
-      if (!existsSync(file) || statSync(file).size === 0) {
-        throw new Error(`missing render output: ${file}`);
-      }
+    mkdirSync(outDir, { recursive: true });
+    const masterFile = resolve(outDir, "master.mp4");
+    log(`${type} ${date}: rendering shared visual master...`);
+    const render = await runCapture(
+      ["npx", "--yes", "hyperframes", "render", videoProject, "--output", masterFile],
+      15 * 60 * 1000,
+      { cwd: ROOT }
+    );
+    if (
+      render.code !== 0 ||
+      render.timedOut ||
+      !existsSync(masterFile) ||
+      statSync(masterFile).size === 0
+    ) {
+      const detail = (render.stderr || render.stdout).trim().slice(-400);
+      throw new Error(`hyperframes render failed: ${detail}`);
     }
 
-    const meta = await inspectVideo(videoFile);
+    const meta = await inspectVideo(masterFile);
     if (meta.width !== 1280 || meta.height !== 720) {
       throw new Error(`video is ${meta.width}x${meta.height}, expected 1280x720 (1K 16:9)`);
     }
 
-    await uploadObject(keys.video, videoFile, "video/mp4");
-    await uploadObject(keys.poster, posterFile, "image/jpeg");
-    await uploadObject(keys.captions, captionsFile, "text/vtt");
+    const posterFile = resolve(outDir, "poster.jpg");
+    const frame = await runCapture(
+      ["ffmpeg", "-y", "-ss", "1", "-i", masterFile, "-frames:v", "1", "-q:v", "2", posterFile],
+      120000,
+      { cwd: ROOT }
+    );
+    if (frame.code !== 0 || !existsSync(posterFile) || statSync(posterFile).size === 0) {
+      throw new Error(`could not generate poster: ${frame.stderr.slice(0, 200)}`);
+    }
 
-    await postCallback({
-      reportType: type,
-      reportDate: date,
-      lang,
-      kind: "video",
-      status: "ready",
-      r2Key: keys.video,
-      posterR2Key: keys.poster,
-      captionsR2Key: keys.captions,
-      durationSeconds: meta.durationSeconds,
-    });
+    let allOk = true;
+    for (const lang of pendingLangs) {
+      const keys = mediaKeys(type, date, lang);
+      try {
+        const byScene = clipsByLang.get(lang);
+        if (!byScene) throw new Error(`missing narration clips for ${lang}`);
 
-    log(`${type} ${date} ${lang}: embedded at ${reportPageUrl(type, date, lang)}`);
-    return true;
+        const langOutDir = resolve(outDir, lang);
+        mkdirSync(langOutDir, { recursive: true });
+        const videoFile = resolve(langOutDir, "video.mp4");
+        const captionsFile = resolve(langOutDir, "captions.vtt");
+
+        const clips = timings.map((timing) => {
+          const clip = byScene.get(timing.id);
+          if (!clip) throw new Error(`missing narration clip for scene "${timing.id}" (${lang})`);
+          return {
+            id: timing.id,
+            start: timing.start,
+            duration: timing.duration,
+            file: clip.file,
+          };
+        });
+        const mux = await runCapture(
+          buildFfmpegMuxArgs({ masterVideo: masterFile, clips, output: videoFile }),
+          300000,
+          { cwd: ROOT }
+        );
+        if (mux.code !== 0 || !existsSync(videoFile) || statSync(videoFile).size === 0) {
+          const detail = (mux.stderr || mux.stdout).trim().slice(-400);
+          throw new Error(`ffmpeg mux failed: ${detail}`);
+        }
+
+        const vttScenes = timings.map((timing) => {
+          const scene = plan.scenes.find((entry) => entry.id === timing.id);
+          if (!scene) throw new Error(`missing narration text for scene "${timing.id}"`);
+          const clip = byScene.get(timing.id);
+          let subtitles: unknown;
+          if (clip?.subtitleFile && existsSync(clip.subtitleFile)) {
+            try {
+              subtitles = JSON.parse(readFileSync(clip.subtitleFile, "utf8"));
+            } catch {
+              subtitles = undefined;
+            }
+          }
+          return {
+            start: timing.start,
+            duration: timing.duration,
+            audioDuration: clip?.durationSeconds,
+            text: scene[lang],
+            subtitles,
+          };
+        });
+        writeFileSync(captionsFile, buildWebVtt({ scenes: vttScenes, lang }));
+
+        await uploadObject(keys.video, videoFile, "video/mp4");
+        await uploadObject(keys.poster, posterFile, "image/jpeg");
+        await uploadObject(keys.captions, captionsFile, "text/vtt");
+        await postCallback({
+          reportType: type,
+          reportDate: date,
+          lang,
+          kind: "video",
+          status: "ready",
+          r2Key: keys.video,
+          posterR2Key: keys.poster,
+          captionsR2Key: keys.captions,
+          durationSeconds: meta.durationSeconds ?? Math.round(totalDuration),
+        });
+        log(`${type} ${date} ${lang}: embedded at ${reportPageUrl(type, date, lang)}`);
+      } catch (err) {
+        allOk = false;
+        const message = errorMessage(err);
+        log(`${type} ${date} ${lang}: failed: ${message}`);
+        try {
+          await postCallback({
+            reportType: type,
+            reportDate: date,
+            lang,
+            kind: "video",
+            status: "failed",
+            r2Key: keys.video,
+            errorMessage: message.slice(0, 800),
+          });
+        } catch (callbackErr) {
+          log(`${type} ${date} ${lang}: failed to report failure status: ${errorMessage(callbackErr)}`);
+        }
+      }
+    }
+    return allOk;
   } catch (err) {
     const message = errorMessage(err);
-    log(`${type} ${date} ${lang}: failed: ${message}`);
-    try {
-      await postCallback({
-        reportType: type,
-        reportDate: date,
-        lang,
-        kind: "video",
-        status: "failed",
-        r2Key: keys.video,
-        errorMessage: message.slice(0, 800),
-      });
-    } catch (callbackErr) {
-      log(`${type} ${date} ${lang}: failed to report failure status: ${errorMessage(callbackErr)}`);
+    log(`${type} ${date}: shared media failed: ${message}`);
+    for (const lang of pendingLangs) {
+      const keys = mediaKeys(type, date, lang);
+      try {
+        await postCallback({
+          reportType: type,
+          reportDate: date,
+          lang,
+          kind: "video",
+          status: "failed",
+          r2Key: keys.video,
+          errorMessage: message.slice(0, 800),
+        });
+      } catch (callbackErr) {
+        log(`${type} ${date} ${lang}: failed to report failure status: ${errorMessage(callbackErr)}`);
+      }
     }
     return false;
   }
@@ -517,8 +707,9 @@ async function runReport(
   date: string,
   langs: VideoLang[],
   opts: {
-      force: boolean;
+    force: boolean;
     keep: boolean;
+    reuse: boolean;
     waitSeconds: number;
     timeoutMs: number;
     deadlineMs: number | null;
@@ -527,26 +718,25 @@ async function runReport(
   if (!process.env.INTERNAL_SECRET) {
     throw new Error("INTERNAL_SECRET is not set (add it to .dev.vars or the environment)");
   }
-  if (!process.env.MINIMAX_API_KEY) {
-    throw new Error("MINIMAX_API_KEY is not set (export it or put it in ~/.zshrc.local)");
+  const ttsConfig = resolveTtsConfig();
+  if (ttsConfig.provider === "minimax" && !process.env.MINIMAX_API_KEY) {
+    throw new Error(
+      "MINIMAX_API_KEY is not set (export it or put it in ~/.zshrc.local, or unset TTS_PROVIDER to use Edge TTS)"
+    );
   }
 
   const report = await waitForReport(type, date, opts.waitSeconds);
-  let allOk = true;
-  for (const lang of langs) {
-    const ok = await processLanguage({
-      type,
-      date,
-      lang,
-      report,
-      force: opts.force,
-      keep: opts.keep,
-      timeoutMs: opts.timeoutMs,
-      deadlineMs: opts.deadlineMs,
-    });
-    if (!ok) allOk = false;
-  }
-  return allOk;
+  return processReport({
+    type,
+    date,
+    langs,
+    report,
+    force: opts.force,
+    keep: opts.keep,
+    reuse: opts.reuse,
+    timeoutMs: opts.timeoutMs,
+    deadlineMs: opts.deadlineMs,
+  });
 }
 
 function printHelp(): void {
@@ -565,20 +755,38 @@ Options:
                              When omitted, --once picks the latest available
                              report of --type from /api/timeline.
   --lang all|zh|en           Language(s) to generate (default: all).
+                             One shared visual master is rendered; each
+                             language gets its own narration and subtitles.
   --force                    Regenerate even if media is already ready.
   --keep                     Keep the existing tmp/media work directory.
+  --reuse                    Reuse the existing work directory (skip pi authoring)
+                             for re-synthesis, timeline refresh and re-render.
   --wait-seconds N           Max seconds to wait for the report to be ready (default: 900).
-  --timeout-minutes N        Max minutes per language for pi (default: 20).
+  --timeout-minutes N        Max minutes for the shared pi authoring run (default: 20).
   -h, --help                 Show this help.
 
 Environment:
   INTERNAL_SECRET            Required; read from .dev.vars automatically.
-  MINIMAX_API_KEY            Required; read from env or ~/.zshrc.local.
+  MINIMAX_API_KEY            Required when TTS_PROVIDER=minimax.
+  TTS_PROVIDER               edge (default, free Edge neural TTS), kokoro or minimax.
+  MINIMAX_TTS_MODEL          Default: speech-2.8-hd (use speech-2.8-turbo to save 43%).
+  MINIMAX_VOICE_ZH           Default: female-shaonv
+  MINIMAX_VOICE_EN           Default: English_Graceful_Lady
+  EDGE_VOICE_ZH              Default: zh-CN-XiaoxiaoNeural
+  EDGE_VOICE_EN              Default: en-US-AriaNeural
+  EDGE_RATE_ZH               Default: +8%
+  EDGE_RATE_EN               Default: +6%
+  EDGE_TTS_PYTHON            Python 3 with edge-tts (auto-detects ~/.venvs/edge-tts/bin/python).
+  EDGE_TTS_PROXY             Optional proxy for Edge TTS (falls back to HTTPS_PROXY/HTTP_PROXY).
+  KOKORO_VOICE_ZH            Default: zf_xiaobei
+  KOKORO_VOICE_EN            Default: af_heart
+  HYPERFRAMES_PYTHON         Python 3.10+ with kokoro-onnx and soundfile for kokoro
+                             (auto-detects ~/.venvs/kokoro/bin/python when present).
   SITE_URL                   Default: https://trendcatcher.guoshaotech.com
   R2_BUCKET_NAME             Default: trend-catcher-media
-  PI_PROVIDER                Default: deepseek
-  PI_MODEL                   Default: deepseek-flash
-  PI_THINKING                Default: medium
+  PI_PROVIDER                Default: minimax-cn
+  PI_MODEL                   Default: DeepSeek-Flash
+  PI_THINKING                Default: high
   PI_BIN                     Default: pi
   CF_BIN                     Default: cf
   MEDIA_LOG_FILE             Default: logs/media.log (relative to project root; gitignored)`);
@@ -603,6 +811,7 @@ async function runOnce(options: CliOptions): Promise<boolean> {
   return runReport(type, date, langs, {
     force: options.force,
     keep: options.keep,
+    reuse: options.reuse,
     waitSeconds: options.waitSeconds,
     timeoutMs: options.timeoutMs,
     deadlineMs: null,
@@ -627,13 +836,18 @@ async function runScheduler(): Promise<void> {
     const runNow = Date.now();
     const date = formatCstDate(runNow);
     const dayOfWeek = toCstParts(runNow).dayOfWeek;
-    const deadlineMs = getOffPeakDeadlineMs(runNow, DAILY_WEEKDAY_DEADLINE.hour, DAILY_WEEKDAY_DEADLINE.minute);
+    const deadlineMs = getOffPeakDeadlineMs(
+      runNow,
+      DAILY_WEEKDAY_DEADLINE.hour,
+      DAILY_WEEKDAY_DEADLINE.minute
+    );
 
     try {
       log(`daily run started for ${date} (peak=${isDeepSeekPeak(runNow)})`);
       await runReport("daily", date, ["zh", "en"], {
         force: false,
         keep: false,
+        reuse: false,
         waitSeconds: DEFAULT_WAIT_SECONDS,
         timeoutMs: DEFAULT_TIMEOUT_MS,
         deadlineMs,
@@ -649,6 +863,7 @@ async function runScheduler(): Promise<void> {
         await runReport("weekly", weekStart, ["zh", "en"], {
           force: false,
           keep: false,
+          reuse: false,
           waitSeconds: DEFAULT_WAIT_SECONDS,
           timeoutMs: DEFAULT_TIMEOUT_MS,
           deadlineMs: null,

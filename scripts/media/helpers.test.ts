@@ -14,7 +14,13 @@ import {
   parseDotEnv,
   extractShellExport,
   parseCliArgs,
+  applySceneTimelineToIndexHtml,
   buildVideoPrompt,
+  buildFfmpegMuxArgs,
+  buildWebVtt,
+  computeSceneTimings,
+  parseNarrationPlan,
+  withRetry,
   narratorVoice,
 } from "./helpers";
 
@@ -116,6 +122,7 @@ describe("parseCliArgs", () => {
       lang: "all",
       force: false,
       keep: false,
+      reuse: false,
       waitSeconds: 900,
       timeoutMs: 20 * 60 * 1000,
     });
@@ -129,6 +136,7 @@ describe("parseCliArgs", () => {
       "--lang", "zh",
       "--force",
       "--keep",
+      "--reuse",
       "--wait-seconds", "60",
       "--timeout-minutes", "5",
     ]);
@@ -139,6 +147,7 @@ describe("parseCliArgs", () => {
       lang: "zh",
       force: true,
       keep: true,
+      reuse: true,
       waitSeconds: 60,
       timeoutMs: 300000,
     });
@@ -163,41 +172,286 @@ describe("buildVideoPrompt", () => {
   const prompt = buildVideoPrompt({
     type: "daily",
     date: "2026-12-20",
-    lang: "zh",
-    workdir: "/repo/tmp/media/daily-2026-12-20-zh",
-    reportFile: "/repo/tmp/media/daily-2026-12-20-zh/report.json",
+    workdir: "/repo/tmp/media/daily-2026-12-20",
+    reportFile: "/repo/tmp/media/daily-2026-12-20/report.json",
     imagesManifestFile:
-      "/repo/tmp/media/daily-2026-12-20-zh/source-images/manifest.json",
+      "/repo/tmp/media/daily-2026-12-20/source-images/manifest.json",
   });
 
-  it("defaults to a HyperFrames composition with smaller captions and MiniMax TTS", () => {
+  it("builds one shared language-neutral composition with a narration plan", () => {
     expect(prompt.startsWith("/skill:hyperframes ")).toBe(true);
     expect(prompt).toContain("2026-12-20");
+    expect(prompt).toContain("中英文共用");
+    expect(prompt).toContain("narration.json");
+    expect(prompt).toContain('"zh"');
+    expect(prompt).toContain('"en"');
     expect(prompt).toContain("1280");
     expect(prompt).toContain("720");
-    expect(prompt).toContain("hyperframes render");
-    expect(prompt).toContain("mmx_tts.py");
-    expect(prompt).toContain("--voice female-shaonv");
-    expect(prompt).toContain("--subtitle");
-    expect(prompt).toContain("/repo/tmp/media/daily-2026-12-20-zh/out/video.mp4");
+    expect(prompt).toContain("read_image");
     expect(prompt).toContain("source-images/manifest.json");
     expect(prompt).toContain("3D");
+    expect(prompt).toContain("用代码生成图片");
+    expect(prompt).toContain("禁止 AI 生图");
     expect(prompt).toContain("不要上传 R2");
     expect(prompt).toContain("不要调用 /internal/media/callback");
     expect(prompt).toContain("telemetry");
+    expect(prompt).not.toContain("mmx_tts.py");
+    expect(prompt).not.toContain("--voice");
     expect(prompt).not.toContain("explainroo");
   });
 
-  it("uses English narration settings for en", () => {
-    const enPrompt = buildVideoPrompt({
+  it("plans a longer shared timeline for the weekly report", () => {
+    const weeklyPrompt = buildVideoPrompt({
       type: "weekly",
       date: "2026-12-14",
-      lang: "en",
       workdir: "/w",
       reportFile: "/w/report.json",
     });
-    expect(enPrompt).toContain("English");
-    expect(enPrompt).toContain("--voice English_Graceful_Lady --lang English");
-    expect(enPrompt).toContain("90-120 秒");
+    expect(weeklyPrompt).toContain("周报");
+    expect(weeklyPrompt).toContain("100-110 秒");
+    expect(weeklyPrompt).toContain("不要渲染");
+  });
+});
+
+describe("parseNarrationPlan", () => {
+  it("parses shared scenes and keeps optional durations", () => {
+    const plan = parseNarrationPlan(
+      JSON.stringify({
+        scenes: [
+          { id: "intro", duration: 12.5, zh: "你好", en: "Hello" },
+          { id: "outro", zh: "再见", en: "Bye" },
+        ],
+      })
+    );
+    expect(plan.scenes).toEqual([
+      { id: "intro", duration: 12.5, zh: "你好", en: "Hello" },
+      { id: "outro", duration: undefined, zh: "再见", en: "Bye" },
+    ]);
+  });
+
+  it("rejects malformed or incomplete plans", () => {
+    expect(() => parseNarrationPlan("not json")).toThrow();
+    expect(() => parseNarrationPlan(JSON.stringify({ scenes: [] }))).toThrow();
+    expect(() =>
+      parseNarrationPlan(JSON.stringify({ scenes: [{ id: "a", zh: "x" }] }))
+    ).toThrow();
+    expect(() =>
+      parseNarrationPlan(
+        JSON.stringify({
+          scenes: [
+            { id: "a", zh: "x", en: "y" },
+            { id: "a", zh: "x", en: "y" },
+          ],
+        })
+      )
+    ).toThrow();
+    expect(() =>
+      parseNarrationPlan(JSON.stringify({ scenes: [{ id: "bad id", zh: "x", en: "y" }] }))
+    ).toThrow();
+    expect(() =>
+      parseNarrationPlan(
+        JSON.stringify({ scenes: [{ id: "a", duration: -1, zh: "x", en: "y" }] })
+      )
+    ).toThrow();
+  });
+});
+
+describe("computeSceneTimings", () => {
+  it("extends each scene to the longer narration and rounds up", () => {
+    const timings = computeSceneTimings({
+      scenes: [
+        { id: "intro", duration: 10, zh: "x", en: "y" },
+        { id: "body", duration: 5, zh: "x", en: "y" },
+      ],
+      audioDurations: {
+        zh: { intro: 8, body: 6 },
+        en: { intro: 12.1, body: 3 },
+      },
+      langs: ["zh", "en"],
+      paddingSeconds: 0.6,
+      roundSeconds: 0.1,
+    });
+    expect(timings).toEqual([
+      { id: "intro", start: 0, duration: 12.7 },
+      { id: "body", start: 12.7, duration: 6.6 },
+    ]);
+  });
+
+  it("keeps the planned duration when it is longer than both narrations", () => {
+    const timings = computeSceneTimings({
+      scenes: [{ id: "intro", duration: 20, zh: "x", en: "y" }],
+      audioDurations: { zh: { intro: 5 }, en: { intro: 6 } },
+      langs: ["zh", "en"],
+      paddingSeconds: 0.6,
+      roundSeconds: 0.1,
+    });
+    expect(timings).toEqual([{ id: "intro", start: 0, duration: 20 }]);
+  });
+
+  it("fails when a narration clip is missing", () => {
+    expect(() =>
+      computeSceneTimings({
+        scenes: [{ id: "intro", duration: 10, zh: "x", en: "y" }],
+        audioDurations: { zh: { intro: 5 } },
+        langs: ["zh", "en"],
+      })
+    ).toThrow(/en/);
+  });
+});
+
+describe("applySceneTimelineToIndexHtml", () => {
+  const html = `<div id="root" data-composition-id="main" data-start="0" data-duration="30" data-width="1280" data-height="720">
+  <div id="intro" data-composition-id="intro" data-composition-src="compositions/intro.html" data-start="0" data-duration="10" data-width="1280" data-height="720"></div>
+  <div data-start="10" data-duration="20" data-composition-id="body" data-composition-src="compositions/body.html" id="body"></div>
+</div>`;
+
+  it("updates root and scene host timings while preserving other attributes", () => {
+    const updated = applySceneTimelineToIndexHtml(html, [
+      { id: "intro", start: 0, duration: 12.7 },
+      { id: "body", start: 12.7, duration: 6.6 },
+    ]);
+    expect(updated).toContain(
+      'data-composition-id="main" data-start="0" data-duration="19.3"'
+    );
+    expect(updated).toContain(
+      'data-composition-id="intro" data-composition-src="compositions/intro.html" data-start="0" data-duration="12.7"'
+    );
+    expect(updated).toContain(
+      '<div data-start="12.7" data-duration="6.6" data-composition-id="body" data-composition-src="compositions/body.html" id="body">'
+    );
+  });
+
+  it("fails when a scene host is missing", () => {
+    expect(() =>
+      applySceneTimelineToIndexHtml(html, [
+        { id: "intro", start: 0, duration: 12.7 },
+        { id: "body", start: 12.7, duration: 6.6 },
+        { id: "outro", start: 19.3, duration: 4 },
+      ])
+    ).toThrow(/outro/);
+  });
+
+  it("fails when index.html has a scene host without narration", () => {
+    expect(() =>
+      applySceneTimelineToIndexHtml(html, [{ id: "intro", start: 0, duration: 12.7 }])
+    ).toThrow(/body/);
+  });
+});
+
+describe("buildWebVtt", () => {
+  it("uses narration timestamps with the scene offset", () => {
+    const vtt = buildWebVtt({
+      lang: "en",
+      scenes: [
+        {
+          start: 10,
+          duration: 5,
+          audioDuration: 4.5,
+          text: "Ignored fallback",
+          subtitles: [
+            { text: "Hello world, this is a test.", time_begin: 500, time_end: 2500 },
+          ],
+        },
+      ],
+    });
+    expect(vtt.startsWith("WEBVTT")).toBe(true);
+    expect(vtt).toContain("00:00:10.500 --> 00:00:12.500");
+    expect(vtt).toContain("Hello world, this is a test.");
+  });
+
+  it("splits long cues by punctuation", () => {
+    const vtt = buildWebVtt({
+      lang: "zh",
+      scenes: [
+        {
+          start: 0,
+          duration: 6,
+          audioDuration: 5,
+          text: "第一句很短。第二句分成两段，第三句也在这里。",
+        },
+      ],
+    });
+    expect(vtt).toContain("第一句很短。");
+    expect(vtt).toContain("第二句分成两段，");
+    expect(vtt).toContain("第三句也在这里。");
+  });
+});
+
+describe("buildFfmpegMuxArgs", () => {
+  it("muxes a silent master with slot-aligned narration clips", () => {
+    const args = buildFfmpegMuxArgs({
+      masterVideo: "/tmp/master.mp4",
+      clips: [
+        { id: "intro", start: 0, duration: 2.5, file: "/tmp/intro.mp3" },
+        { id: "body", start: 2.5, duration: 3, file: "/tmp/body.mp3" },
+      ],
+      output: "/tmp/video.mp4",
+    });
+    const filter = args[args.indexOf("-filter_complex") + 1];
+    expect(args).toContain("/tmp/master.mp4");
+    expect(args).toContain("/tmp/intro.mp3");
+    expect(args).toContain("/tmp/body.mp3");
+    expect(filter).toContain("apad=whole_dur=2.5");
+    expect(filter).toContain("concat=n=2:v=0:a=1[narr]");
+    expect(args).toContain("0:v:0");
+    expect(args[args.length - 1]).toBe("/tmp/video.mp4");
+  });
+
+  it("fails when clips leave a gap", () => {
+    expect(() =>
+      buildFfmpegMuxArgs({
+        masterVideo: "/tmp/master.mp4",
+        clips: [
+          { id: "intro", start: 0, duration: 2.5, file: "/tmp/intro.mp3" },
+          { id: "body", start: 3, duration: 3, file: "/tmp/body.mp3" },
+        ],
+        output: "/tmp/video.mp4",
+      })
+    ).toThrow(/contiguous/);
+  });
+});
+
+describe("withRetry", () => {
+  it("returns on first success without sleeping", async () => {
+    const delays: number[] = [];
+    const result = await withRetry(
+      async () => "ok",
+      (value) => value === "ok",
+      { sleep: async (ms) => { delays.push(ms); } }
+    );
+    expect(result).toBe("ok");
+    expect(delays).toEqual([]);
+  });
+
+  it("retries failed attempts with increasing delays", async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const result = await withRetry(
+      async () => ++calls,
+      (value) => value === 3,
+      {
+        attempts: 3,
+        delayMs: 100,
+        sleep: async (ms) => { delays.push(ms); },
+      }
+    );
+    expect(result).toBe(3);
+    expect(delays).toEqual([100, 200]);
+  });
+
+  it("returns the last failed result after attempts run out", async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const result = await withRetry(
+      async () => ++calls,
+      () => false,
+      {
+        attempts: 2,
+        delayMs: 50,
+        sleep: async (ms) => { delays.push(ms); },
+      }
+    );
+    expect(result).toBe(2);
+    expect(delays).toEqual([50]);
   });
 });

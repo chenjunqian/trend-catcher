@@ -12,7 +12,7 @@
 - **Queue**: Cloudflare Queues
 - **Cron**: Daily at UTC 0:00 AM (8:00 AM Beijing)
 - **LLM**: DeepSeek (via `@ai-sdk/openai` → `api.deepseek.com/v1`)
-- **Video tooling (local machine only)**: HyperFrames + `minimax-media` project skills (HTML/3D compositions, MiniMax TTS narration, source-image prefetch); never bundled or executed in the Worker/Container
+- **Video tooling (local machine only)**: HyperFrames + local Edge neural TTS (`edge-tts`, free online; Kokoro offline / MiniMax paid optional via `minimax-media`) project skills (HTML/3D compositions, narration, source-image prefetch); never bundled or executed in the Worker/Container
 - **Email**: Cloudflare Email Send (`[[send_email]]` binding, no API key needed)
 - **Language**: TypeScript (strict mode), all code and configuration in English
 
@@ -88,11 +88,11 @@ The Worker and the AggregatorContainer NEVER generate, render, encode or transco
 ```
 Daily / weekly report text saved in D1 (Worker + Container)
       ↓
-[Local machine] media job (manual or cron/scheduler)
+[Local machine] media job (tmux scheduler or manual)
   → pulls report text + site_summaries from the site/D1 (internal API + INTERNAL_SECRET)
   → prefetches real project/article images (og:image, GitHub social previews, direct images) into tmp/media/.../source-images + manifest.json
-  → pi writes a HyperFrames HTML composition with local images, code-generated 3D fallbacks, and MiniMax TTS narration (`mmx_tts.py --subtitle`)
-  → HyperFrames renders the MP4 (+ snapshot poster, .vtt captions from narration timestamps)
+  → pi agent writes one shared, language-neutral HyperFrames HTML composition with local images, code-generated 3D fallbacks, and narration.json (per-scene zh/en texts); it does not synthesize audio or render
+  → the local script synthesizes narration per language (Edge TTS by default with zh-CN-XiaoxiaoNeural / en-US-AriaNeural, sentence-timed subtitles; Kokoro or MiniMax optional), extends shared scene slots to fit the longer narration, renders the visual master once, muxes each language's audio into its MP4, and builds VTT captions from TTS timestamps (poster extracted from the shared master)
       ↓
   → uploads MP4 / poster / captions to Cloudflare R2
   → calls POST /internal/media/callback (Bearer INTERNAL_SECRET) to upsert the D1 media row
@@ -235,16 +235,16 @@ Users can watch a short video of each daily/weekly report instead of only readin
 
 ### Decisions
 
-- **Bilingual**: separate video per language (`en` / `zh`) matched to the page `lang`; switching language fetches the other language's row/URL.
+- **Bilingual with one shared visual**: one language-neutral 1280x720 visual master is rendered per report; the `en` and `zh` MP4s differ only in narration audio and sidecar VTT, and share the same poster. Screen text uses English project names, numbers and short labels; narration is translated per language.
 - **Playback (lowest cost)**: R2 public custom domain configured via `MEDIA_BASE_URL` (e.g. `https://media.trendcatcher.guoshaotech.com`) — zero egress, zero Worker requests. When `MEDIA_BASE_URL` is empty, the Worker `GET /media/*` route streams from the `MEDIA` R2 binding with HTTP Range support (local dev / fallback only).
-- **Duration**: follows content — daily 16:9, 60–90s; weekly 16:9 recap, 90–120s.
+- **Duration**: follows content — daily 16:9, target 70–80s (max 90s); weekly 16:9 recap, target 100–110s (max 120s).
 - **Retention**: keep only the most recent 2 weeks (14 days, `MEDIA_RETENTION_DAYS`). Expired `report_media` rows and their R2 objects are pruned best-effort on every media callback, and on demand via `POST /internal/media/cleanup`.
 
 ### Boundaries
 
 - **Worker**: text aggregation, D1, HTML pages, media metadata reads, internal callback/export endpoints, optional R2 fallback streaming. No rendering, no ffmpeg, no TTS/image API calls.
 - **Container**: text aggregation LLM loop only. No media work.
-- **Local machine** (or external runner): media generation with `.agents/skills/hyperframes*` + `.agents/skills/minimax-media`. Prefetches source images via `scripts/media/images.ts`, holds `MINIMAX_API_KEY`, R2 credentials and report text; never deploys these skills or secrets into the Worker.
+- **Local machine** (or external runner): media generation with `.agents/skills/hyperframes*` + `.agents/skills/minimax-media`. Prefetches source images via `scripts/media/images.ts`, holds local Kokoro (no key) or `MINIMAX_API_KEY` for the optional MiniMax provider, R2 credentials and report text; never deploys these skills or secrets into the Worker.
 - **R2**: the only home for media bytes (MP4, poster JPEG, WebVTT captions).
 
 ### What exists in code
@@ -258,7 +258,7 @@ Users can watch a short video of each daily/weekly report instead of only readin
 7. **Home timeline** (`src/routes/home.tsx`): shows a `Video` / `视频` badge when the current language has a ready video (`home.tsx` + `src/i18n/index.ts` `badge.video`).
 8. **PWA** (`public/sw.js`): cache bumped to `trend-catcher-v4`; media requests (`/media/`, `.mp4/.webm/.mov/.vtt/.m3u8`) bypass the service worker so Range playback works and video is never cached.
 9. **Styles** (`src/routes/styles.ts`): `.report-video`, `.report-video-player` (16:9, Kami tokens), `.report-video-player::cue` (smaller 0.8em subtitles), `.tag--video`, `.entry-badges`.
-10. **Local generator (`scripts/media/generate-report-video.ts`, Bun)**: scheduler mode runs daily at **08:15 Asia/Shanghai** (Sunday also runs the weekly report for the week ending that day); `--once` runs one report immediately and, when `--date` is omitted, defaults to the latest available report of `--type` (default `daily`; `--lang` defaults to `all`). For each language (`zh`, `en`) it pulls `GET /internal/reports/:type/:date`, writes `report.json` under `tmp/media/{type}-{date}-{lang}/`, prefetches candidate project/article images into `source-images/` + `manifest.json` via `scripts/media/images.ts` (markdown links → og:image/twitter:image, direct image URLs, GitHub social previews with avatar fallback; validates content-type/size/dimensions; failures skipped), then runs headless pi with HyperFrames core skills + `minimax-media` (`pi --print --approve --no-context-files --provider deepseek --model deepseek-flash --thinking medium --tools read,bash,edit,write,grep,find,ls --skill .agents/skills/hyperframes ...`). The prompt requires an autonomous **1280x720, 30fps** HyperFrames HTML composition with MiniMax TTS narration (`mmx_tts.py --subtitle`, sweet female voices: `female-shaonv` zh / `English_Graceful_Lady` en), real source images for key projects, deterministic code-generated 3D/procedural visuals when images are missing, sidecar VTT subtitles (no burned captions), a poster frame, `hyperframes check`/`snapshot --review`/`render`, no paid services and telemetry disabled. The script then validates `out/video.mp4` dimensions (must be 1280x720) with `ffprobe` (fallback poster extraction via ffmpeg if missing), uploads `video.mp4` / `video.cover.jpg` / `video.vtt` via `cf r2 objects put` into `trend-catcher-media`, and calls `POST /internal/media/callback` (`ready` or `failed`). It skips languages whose media row is already `ready` unless `--force`. Weekdays enforce an **08:52 CST off-peak deadline** (DeepSeek peak starts 09:00); weekends have no deadline (DeepSeek off-peak all day). Report text is served by the existing Worker/Container; no media work happens there. Script logs append to `logs/media.log` inside the project (gitignored; override with `MEDIA_LOG_FILE`); per-run pi output also stays in `tmp/media/.../pi.log`.
+10. **Local generator (`scripts/media/generate-report-video.ts`, Bun)**: scheduler mode (run in tmux) runs daily at **08:15 Asia/Shanghai** (Sunday also runs the weekly report for the week ending that day); `--once` runs one report immediately and, when `--date` is omitted, defaults to the latest available report of `--type` (default `daily`; `--lang` defaults to `all`). For a report it pulls `GET /internal/reports/:type/:date` once, writes `report.json` under `tmp/media/{type}-{date}/`, prefetches candidate project/article images once into `source-images/` + `manifest.json` via `scripts/media/images.ts` (markdown links → og:image/twitter:image, direct image URLs, GitHub social previews with avatar fallback; validates content-type/size/dimensions; failures skipped), then runs headless pi once with HyperFrames core skills (`pi --print --approve --no-context-files --provider minimax-cn --model DeepSeek-Flash --thinking high --tools read,bash,edit,write,grep,find,ls --skill .agents/skills/hyperframes ...`). The prompt requires one autonomous **1280x720, 30fps**, language-neutral HyperFrames composition with real source images for key projects, deterministic code-generated 3D/procedural visuals when images are missing, a `narration.json` with per-scene zh/en scripts (no audio, TTS, render, VTT or poster), `hyperframes check`/`snapshot --review`, no paid services and telemetry disabled. The script then generates per-scene narration for each requested language through `scripts/media/tts.ts` (`TTS_PROVIDER=edge` default using free Edge neural TTS via `~/.venvs/edge-tts/bin/python`, voices `zh-CN-XiaoxiaoNeural` / `en-US-AriaNeural` at `+8%` / `+6%`, writing sentence-level SRT converted to subtitle segments; `TTS_PROVIDER=kokoro` uses offline `hyperframes tts` with `~/.venvs/kokoro/bin/python`; `TTS_PROVIDER=minimax` uses `mmx_tts.py --subtitle` with `MINIMAX_TTS_MODEL` default `speech-2.8-hd`), computes the shared timeline (scene duration = max of planned and longer narration + 0.6s), rewrites `index.html` timings, runs `hyperframes check`, renders the silent visual master once, extracts the poster (ffmpeg at 1s), muxes each language's narration clips into its MP4 with ffmpeg, builds VTT from TTS timestamps (or a weighted text fallback), validates 1280x720 with `ffprobe`, uploads `video.mp4` / `poster.jpg` / `captions.vtt` via `cf r2 objects put` into `trend-catcher-media`, and calls `POST /internal/media/callback` (`ready` or `failed`). It skips languages whose media row is already `ready` unless `--force`; `--reuse` keeps the existing work directory and skips pi authoring to re-synthesize narration, recompute the timeline, re-render the master and re-upload. Weekdays enforce an **08:52 CST off-peak deadline** (DeepSeek peak starts 09:00); weekends have no deadline (DeepSeek off-peak all day). Report text is served by the existing Worker/Container; no media work happens there. Script logs append to `logs/media.log` inside the project (gitignored; override with `MEDIA_LOG_FILE`); per-run pi output also stays in `tmp/media/.../pi.log`.
 11. **Local proxy fallback (`scripts/proxy.ts`)**: local scripts try direct connections first; on a connection error they retry once through `https_proxy`/`HTTPS_PROXY`/`PROXY_URL` (default `http://127.0.0.1:7890`). Set the env value to blank to disable fallback.
 
 ### Still to do
@@ -270,6 +270,7 @@ Users can watch a short video of each daily/weekly report instead of only readin
 ### Rules
 
 - Media failure/pending state never blocks text report saving, email or page rendering; pages degrade to text-only.
+- Any image the video needs (illustration, icon, background, texture) must be generated by code (SVG, Canvas, CSS, Three.js/WebGL, or local script export) into the project `assets/`; never use AI image generation, `mmx_image.py`, image search, or remote asset services.
 - Idempotent: re-running the local job overwrites the same R2 keys and upserts the same D1 row.
 - Never commit `MINIMAX_API_KEY`, R2 credentials, generated MP4s or working directories.
 
@@ -303,7 +304,7 @@ cf deploy --dry-run            # validate build + bindings without uploading
 cf workers types               # regenerate .cloudflare/types from cloudflare.config.ts
 
 # Local report video generation (Bun, runs on the local machine only)
-bun scripts/media/generate-report-video.ts            # scheduler: daily 08:15 CST, Sunday also weekly
+bun scripts/media/generate-report-video.ts            # scheduler in tmux: daily 08:15 CST, Sunday also weekly
 bun scripts/media/generate-report-video.ts --once     # generate today's daily report videos now
 bun scripts/media/generate-report-video.ts --once --type weekly --date 2026-12-14 --lang zh
 # In tmux: bun scripts/media/generate-report-video.ts | tee -a ~/.local/state/trend-catcher/video.log

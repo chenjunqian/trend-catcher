@@ -95,14 +95,14 @@ cf r2 buckets create --name trend-catcher-media
 # Run the scheduler in tmux (daily at 08:15 Asia/Shanghai; Sunday also weekly)
 bun scripts/media/generate-report-video.ts
 
-# Or generate once now; without --type/--date it picks the latest available daily report,
+# Or generate one report now; without --type/--date it picks the latest available daily report,
 # and without --lang it generates both zh and en
 bun scripts/media/generate-report-video.ts --once
 bun scripts/media/generate-report-video.ts --once --type weekly   # latest weekly report
 bun scripts/media/generate-report-video.ts --once --date 2026-12-20 --lang zh
 ```
 
-Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, `MINIMAX_API_KEY` from the environment or `~/.zshrc.local`, prefetches real project/article images into each run's `source-images/` folder, then invokes local `pi` with `/skill:hyperframes` to render a 1280x720 16:9 video with MiniMax TTS narration (sweet female voice), real source images and code-generated 3D fallbacks, validates/upload the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
+Logs append to `logs/media.log` (gitignored; override with `MEDIA_LOG_FILE`) while per-run work files stay under `tmp/media/`. The script reads `DEEPSEEK_API_KEY` + `INTERNAL_SECRET` from `.dev.vars`, prefetches real project/article images into each run's `source-images/` folder, then invokes local `pi` with the project skills under `.agents/skills/` to write one shared, language-neutral HyperFrames composition plus `narration.json` (real source images and code-generated 3D fallbacks; no audio, render, poster or VTT). The script then synthesizes narration per language with local Kokoro by default (`TTS_PROVIDER=minimax` + `MINIMAX_API_KEY` from the environment or `~/.zshrc.local` for MiniMax TTS), extends the scene timeline to fit the longer narration, renders the silent 1280x720 16:9 master once, muxes each language's audio into its MP4, builds VTT captions and a poster, uploads the MP4/poster/VTT to R2 with `cf r2 objects put`, and calls `/internal/media/callback` so the report page embeds the video (text-only fallback remains when absent). Requires `pi` on `PATH` (override with `PI_BIN`); provider/model/thinking default to `PI_PROVIDER=deepseek`, `PI_MODEL=deepseek-flash`, `PI_THINKING=medium`. Deploy the Worker with the media endpoints (`cf deploy`) before the first run.
 
 Cron runs automatically at UTC 0:00 AM (8:00 AM Beijing) daily.
 
