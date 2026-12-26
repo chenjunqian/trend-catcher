@@ -37,12 +37,6 @@
       "skillPath": "skills/media-use/SKILL.md",
       "source": "heygen-com/hyperframes",
       "sourceType": "github"
-    },
-    "minimax-media": {
-      "computedHash": "",
-      "skillPath": "SKILL.md",
-      "source": "chenjunqian/minimax-media-skill",
-      "sourceType": "github"
     }
   },
   "version": 2
